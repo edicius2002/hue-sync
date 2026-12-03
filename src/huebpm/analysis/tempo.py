@@ -96,6 +96,7 @@ class TempoTracker:
         self.min_bpm = min_bpm
         self.max_bpm = max_bpm
         self.prior_bpm = prior_bpm
+        self.catalog_bpm: float | None = None
         self.prior_width = prior_width
         self.harmonics = harmonics
         self.salience_scale = salience_scale
@@ -238,6 +239,18 @@ class TempoTracker:
             denom = y0 - 2 * y1 + y2
             if denom != 0:
                 period_frames += 0.5 * (y0 - y2) / denom
+
+        catalog_bpm = self.catalog_bpm
+        if catalog_bpm is not None:
+            reference = 60.0 * self.frame_rate / catalog_bpm
+            lag = round(reference)
+            if 2 <= lag < n // 2:
+                # El catálogo fija el período cuando el audio vuelve a repetirse
+                # a esa distancia. La coincidencia debe competir con el mejor
+                # pico local, incluso si el detector ha elegido otra octava.
+                support = float(max(curve.acf[lag - 1 : lag + 2]))
+                if support >= max(0.10, 0.60 * float(curve.raw.max())):
+                    period_frames = reference
 
         confidence = curve.salience(self.salience_scale)
 

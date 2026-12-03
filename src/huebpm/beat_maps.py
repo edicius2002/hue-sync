@@ -280,10 +280,14 @@ class LiveBeatMaps:
             data = BeatData()
         mapped = self.follower.frame(gen, playback, data, state.last_audio_onset, now, target)
         prior = engine.cfg.prior_bpm
+        catalog_bpm = None
         status = "LOCAL"
         self.diagnostics = ""
         if fresh:
             reason = "buscando" if key != playback.track else "sin mapa"
+            if data.bpm:
+                catalog_bpm = prior = data.bpm * playback.speed
+                reason = f"BPM de catálogo {prior:.1f}"
             if data.beats:
                 reason = "silencio" if state.silent else self.follower.reason
                 match = self.follower.match
@@ -291,18 +295,12 @@ class LiveBeatMaps:
                 if match.offset is not None:
                     ms = 1000 * match.offset / playback.speed
                     self.diagnostics += f", desfase {ms:+.0f} ms"
-            elif data.bpm and engine.clock.bpm:
-                # El catálogo orienta el estimador solo si el audio corrobora
-                # el tempo o una octava. La fase sigue siendo la de Hue.
-                ratio = math.log2(data.bpm * playback.speed / engine.clock.bpm)
-                if abs(ratio - round(ratio)) < 0.09 and abs(round(ratio)) <= 1:
-                    prior = data.bpm * playback.speed
-                    reason = f"BPM orientativo {prior:.1f}"
             status = (
                 f"MAPA | {playback.track.title}"
                 if mapped and not state.silent
                 else f"LOCAL ({reason}) | {playback.track.title}"
             )
         engine.tempo.prior_bpm = prior
+        engine.tempo.catalog_bpm = catalog_bpm
         self.status = status
         return mapped if not state.silent else None
