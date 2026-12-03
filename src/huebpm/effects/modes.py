@@ -84,17 +84,21 @@ class WashEffect:
         return fill(scale(ctx.cfg.idle_color, level), ctx.channel_count)
 
 
-def _combo_peak_active(ctx: RenderContext) -> bool:
-    # A 50 Hz el foco recibe tres fotogramas a brillo máximo por pulso.
-    hold = 0.060
+def combo_predicted_beat(ctx: RenderContext) -> float | None:
+    """Instante musical del pulso para el que este fotograma pide brillo máximo."""
     now = ctx.now_real if ctx.now_real is not None else ctx.now
-    if 0 <= now - ctx.state.onset_confirmed_at < hold:
-        return True
+    if not ctx.clock.locked:
+        return None
     period = ctx.clock.period
     if not period or ctx.clock.prediction_weight(now) <= 0:
-        return False
+        return None
     phase = ctx.clock.phase(ctx.now)
-    return phase * period < hold or (1.0 - phase) * period <= 0.5 / ctx.render_fps
+    if phase * period < 0.060:
+        return ctx.now - phase * period
+    until_next = (1.0 - phase) * period
+    if until_next <= 0.5 / ctx.render_fps:
+        return ctx.now + until_next
+    return None
 
 
 class ComboEffect:
@@ -107,12 +111,19 @@ class ComboEffect:
     name = "combo"
 
     def render(self, ctx: RenderContext) -> Channels:
-        color = apply_onset_flash(ctx, spectrum_color(ctx))
+        color = spectrum_color(ctx)
+        covered_accent = ctx.combo_covered(ctx.state.last_onset_time)
+        if not covered_accent:
+            color = apply_onset_flash(ctx, color)
         peak = max(color)
-        if ctx.cfg.combo_full_peak and peak > 0 and _combo_peak_active(ctx):
-            return fill(tuple(value / peak for value in color), ctx.channel_count)
+        if ctx.cfg.combo_full_peak and peak > 0:
+            now = ctx.now_real if ctx.now_real is not None else ctx.now
+            reactive = (0 <= now - ctx.state.onset_confirmed_at < 0.060
+                        and not ctx.combo_covered(ctx.state.last_audio_onset))
+            if reactive or combo_predicted_beat(ctx) is not None:
+                return fill(tuple(value / peak for value in color), ctx.channel_count)
         envelope = beat_envelope(ctx)
-        brillo = min(1.0, envelope + onset_accent(ctx))
+        brillo = min(1.0, envelope + (0 if covered_accent else onset_accent(ctx)))
         if ctx.cfg.combo_full_peak and peak > 0 and envelope > ctx.cfg.beat_floor:
             # Recupera el brillo perdido al mezclar bandas en proporción al pulso.
             strength = (envelope - ctx.cfg.beat_floor) / (1.0 - ctx.cfg.beat_floor)

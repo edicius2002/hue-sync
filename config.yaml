@@ -254,6 +254,9 @@ effects:
 
 render:
   fps: 50.0
-  # Anticipo del reloj local y del mapa. En este equipo, con 50 ms la luz se
-  # percibía tarde. Los 90 ms adelantan el envío dos fotogramas a 50 Hz.
+  # Anticipo de las salidas sin calibración individual.
   latency_compensation_ms: 90.0
+  # La salida Bluetooth del JBL llega después que las luces. Retrasar el
+  # fotograma conserva juntos el pulso, los ataques reactivos y el color.
+  latency_by_device_ms:
+    JBL Charge 6: -290.0

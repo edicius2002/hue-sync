@@ -7,6 +7,7 @@ credenciales del bridge y nunca se versiona ni se hardcodea en el codigo.
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass, field, fields
 from difflib import get_close_matches
@@ -215,30 +216,24 @@ class AnalysisConfig:
 class RenderConfig:
     fps: float = 50.0
     latency_compensation_ms: float = 50.0
-    """Cuanto *antes* del beat se emite el comando.
+    """Positivo anticipa el pulso. Negativo retrasa el fotograma completo."""
+    latency_by_device_ms: dict[str, float] = field(default_factory=dict)
+    """Compensación medida por nombre de salida WASAPI (subcadena más específica)."""
 
-    Calibrado a ojo contra las luces reales, que es la unica forma: el stream
-    de entertainment es UDP unidireccional y no hay eco que cronometrar.
-    120 ms era un punto de partida y resulto alto; a 50 ms el destello y el
-    golpe se perciben como un solo evento.
-
-    Desglose de la cadena, con lo medible medido:
-
-        analisis                 ~0 ms de sesgo   el BeatClock PREDICE, no
-                                                  reacciona; el error contra
-                                                  ground truth es 1.8-10.8 ms
-        cuantizacion del render  10 ms de media   periodo de 20 ms a 50 fps
-        send() por UDP           0.07 ms          fire-and-forget, es ruido
-        Zigbee + subida del LED  el resto         no medible desde el PC
-
-    O sea que esto NO compensa el analisis: lo compensa casi todo el tramo de
-    salida. Por eso bajarlo no desincroniza el detector.
-
-    La tolerancia audiovisual es asimetrica: el ojo detecta antes que la luz se
-    adelante al sonido que no que se retrase. Si hay que equivocarse, mejor por
-    debajo. El error se ve donde el beat es corto: a 174 BPM el periodo es
-    345 ms y 50 ms de desvio son el 14%; a 76 BPM son el 6% y no se notan.
-    """
+    def compensation_for(self, device_name: str) -> float:
+        if not isinstance(self.latency_by_device_ms, dict):
+            raise ValueError("render.latency_by_device_ms debe asociar nombres a milisegundos.")
+        matches = []
+        for name in self.latency_by_device_ms:
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("Nombre de dispositivo vacío o inválido en latency_by_device_ms.")
+            if name.casefold() in device_name.casefold():
+                matches.append(name)
+        key = max(matches, key=len, default=None)
+        value = self.latency_by_device_ms[key] if key is not None else self.latency_compensation_ms
+        if type(value) not in (int, float) or not math.isfinite(value):
+            raise ValueError("La compensación de latencia debe ser un número finito.")
+        return float(value)
 
 
 @dataclass
@@ -603,7 +598,7 @@ def _coerce(texto: str, actual: Any) -> Any:
         return int(texto)
     if isinstance(actual, float):
         return float(texto)
-    if isinstance(actual, (tuple, list)):
+    if isinstance(actual, (tuple, list, dict)):
         return json.loads(texto)
     if texto.strip().lower() in ("none", "null", ""):
         return None
@@ -678,6 +673,8 @@ def apply_env_overrides(cfg: Config, entorno: dict[str, str] | None = None) -> l
             f"effects.channel_range = {cfg.effects.channel_range} "
             "(migrado de channel_gain)"
         )
+    if ("RENDER", "latency_compensation_ms") in vistos and ("RENDER", "latency_by_device_ms") not in vistos:
+        cfg.render.latency_by_device_ms = {}
     return sorted(aplicados)
 
 

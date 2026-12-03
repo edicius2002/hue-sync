@@ -64,6 +64,11 @@ class RenderContext:
     """False mientras no haya evidencia suficiente de donde cae el compas. Los
     efectos deben degradar a tratar todos los beats por igual, no inventarse
     un downbeat que no esta."""
+    sent_combo_beats: tuple[tuple[float, float], ...] = ()
+    """Instantes de pulsos ya emitidos y margen de asociación en segundos."""
+
+    def combo_covered(self, onset: float) -> bool:
+        return any(abs(onset - beat) <= margin for beat, margin in self.sent_combo_beats)
 
 
 class Effect(Protocol):

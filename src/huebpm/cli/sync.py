@@ -1,20 +1,15 @@
-"""El comando principal: audio del sistema -> BPM -> luces.
+"""Sincroniza Hue con el audio. Un anticipo positivo predice el próximo pulso.
 
-Aqui se juntan las dos mitades del proyecto. El punto de todo el diseno es
-esta linea del loop:
-
-    lookahead = now + latency_compensation
-
-El efecto se evalua en el futuro, no en el presente, asi que el comando sale
-del PC *antes* del beat y la luz enciende justo en el golpe. Un sistema
-reactivo no puede hacerlo: para cuando detecta el beat, ya llega tarde por la
-suma de captura, analisis, DTLS y el salto Zigbee.
+Una compensación negativa retiene el estado completo durante el retardo medido
+del altavoz, incluidos los ataques reactivos y el color.
 """
 
 from __future__ import annotations
 
 import sys
 import time
+from collections import deque
+from copy import copy
 from dataclasses import replace
 from math import isfinite
 from numbers import Real
@@ -33,12 +28,38 @@ from ..effects.base import (
     limit_slope,
     next_peak,
 )
-from ..effects.modes import LOOK_MAX_STEPS, CompositionEffect, IdleEffect, get_effect
+from ..effects.modes import (
+    LOOK_MAX_STEPS,
+    CompositionEffect,
+    IdleEffect,
+    combo_predicted_beat,
+    get_effect,
+)
 from ..engine import AnalysisEngine, LiveAnalyzer
 from ..hue.backends import StreamError
 from ..hue.client import EntertainmentSession
 from ..hue.rest import BridgeError
+from ..state import AudioState
 from ..timing import RateLimiter, TimerResolution
+
+
+class DelayedRender:
+    """Reproduce estados pasados cuando el altavoz tarda más que los focos."""
+
+    def __init__(self, seconds: float):
+        self.seconds = seconds
+        self.pending = deque()
+        self.last = None
+
+    def frame(self, ctx: RenderContext, source: str, diagnostics: str):
+        # BeatClock cambia en el hilo de análisis. AudioState ya es inmutable.
+        self.pending.append((replace(ctx, clock=copy(ctx.clock)), source, diagnostics))
+        cutoff = ctx.now - self.seconds
+        while self.pending and self.pending[0][0].now <= cutoff:
+            self.last = self.pending.popleft()
+        if self.last is None:
+            return replace(ctx, state=AudioState(silent=True)), "LOCAL (esperando salida)", ""
+        return self.last
 
 
 def run_sync(
@@ -58,6 +79,12 @@ def run_sync(
     controls_shape_valid = _output_controls_valid(None, cfg.effects)
 
     device = resolve_device(cfg.audio.device_index, cfg.audio.device_name)
+    try:
+        compensation_ms = cfg.render.compensation_for(device.name)
+    except ValueError as exc:
+        print(exc)
+        return 1
+    comp = compensation_ms / 1000.0
     capture = LoopbackCapture(
         device=device,
         blocksize=cfg.audio.blocksize,
@@ -96,11 +123,10 @@ def run_sync(
     combo_channels = [i for i, name in enumerate(active_modes) if name == "combo"]
     controls_valid = controls_shape_valid and _output_controls_valid(channel_count, cfg.effects)
 
-    comp = cfg.render.latency_compensation_ms / 1000.0
     print(f"Audio:  [{device.index}] {device.name} @ {device.samplerate} Hz")
     print(f"Luces:  {'(dry-run, sin bridge)' if dry_run else f'{channel_count} canal(es)'}")
     print(f"Modo:   {effect.name}   render {cfg.render.fps:.0f} Hz   "
-          f"compensacion {cfg.render.latency_compensation_ms:.0f} ms")
+          f"compensacion {compensation_ms:.0f} ms")
     if not composition_valid:
         print(
             "AVISO: composicion invalida: esperaba "
@@ -138,9 +164,12 @@ def run_sync(
     previous_colors: dict[int, Color] = {}
     peak_references: dict[int, float] = {}
     sent_peaks: dict[int, float] = {}
-    last_onset_count = full_onsets = 0
+    last_onset_count = full_onsets = anticipated_onsets = 0
     maps = LiveBeatMaps() if beat_maps else None
     last_source = None
+    sent_beats = deque(maxlen=32)
+    generation = None
+    delay = DelayedRender(-comp) if comp < 0 else None
 
     capture.start()
     analyzer.start()
@@ -156,7 +185,7 @@ def run_sync(
                 state = engine.state
                 # El efecto se evalua en el instante en que la luz mostrara
                 # esto, no en el que se calcula.
-                lookahead = now + comp
+                lookahead = now + max(comp, 0.0)
                 ctx = _context(engine, state, lookahead, channel_count, cfg, now_real=now)
                 if maps:
                     mapped = maps.select(engine, state, now, lookahead)
@@ -164,20 +193,49 @@ def run_sync(
                         # Los índices del compás local pertenecen a otra rejilla.
                         ctx = replace(ctx, clock=mapped, bar_locked=False, beat_in_bar=0,
                                       bar_phase=0.0, phrase_phase=0.0)
+                current_generation = maps.follower.generation if maps else None
+                if current_generation != generation:
+                    sent_beats.clear()
+                    generation = current_generation
+                    if delay:
+                        delay = DelayedRender(-comp)
+                source = maps.status if maps else "LOCAL"
+                diagnostics = maps.diagnostics if maps else ""
+                if delay:
+                    ctx, source, diagnostics = delay.frame(ctx, source, diagnostics)
+                    state = ctx.state
+                if state.silent:
+                    sent_beats.clear()
+                track_peaks = bool(combo_channels) and cfg.effects.combo_full_peak and not state.silent
+                if track_peaks:
+                    ctx = replace(ctx, sent_combo_beats=tuple(sent_beats))
                 active = idle_effect if state.silent else composition
                 channels = active.render(ctx)
+                predicted = None
+                if track_peaks and all(max(channels[i]) == 1.0 for i in combo_channels):
+                    period = ctx.clock.period if ctx.clock.locked else None
+                    if period:
+                        beat = combo_predicted_beat(ctx)
+                        if beat is not None:
+                            margin = min(0.070, period * cfg.analysis.onset_offbeat_margin)
+                            predicted = beat, margin
                 channels, peak_references = _output_pipeline(
                     channels, peak_references, previous_colors, cfg.effects,
                     cfg.render.fps, apply_controls=controls_valid and not state.silent,
                 )
                 previous_colors = channels.copy()
 
+                delivered = session is None or session.send(channels)
+                if delivered and predicted is not None and (not sent_beats or predicted != sent_beats[-1]):
+                    sent_beats.append(predicted)
                 if session is not None:
-                    if session.send(channels):
+                    if delivered:
                         sent += 1
-                        if (state.audio_onset_count > last_onset_count and combo_channels
-                                and all(max(channels[i]) == 1.0 for i in combo_channels)):
-                            full_onsets += 1
+                        if state.audio_onset_count > last_onset_count and combo_channels:
+                            if ctx.combo_covered(state.last_audio_onset):
+                                anticipated_onsets += 1
+                            elif all(max(channels[i]) == 1.0 for i in combo_channels):
+                                full_onsets += 1
                         for channel, rgb in channels.items():
                             sent_peaks[channel] = max(sent_peaks.get(channel, 0.0), max(rgb))
                     else:
@@ -185,13 +243,13 @@ def run_sync(
                     last_onset_count = state.audio_onset_count
                     session.keepalive()
 
-                source = maps.status if maps else "LOCAL"
                 if now >= next_status or source != last_source:
                     next_status = now + (0.1 if sys.stdout.isatty() else 15.0)
                     last_source = source
+                    details = f"{source} | {diagnostics}" if diagnostics else source
                     _status(state, engine, channels, sent, failed, limiter,
-                            active.name, lookahead, source, sent_peaks,
-                            (full_onsets, last_onset_count) if session and combo_channels
+                            active.name, lookahead, details, sent_peaks,
+                            (anticipated_onsets, full_onsets, last_onset_count) if session and combo_channels
                             and cfg.effects.combo_full_peak else None)
                     sent_peaks.clear()
     except KeyboardInterrupt:
@@ -370,6 +428,7 @@ def _status(state, engine, channels, sent, failed, limiter, mode, now,
             f"ch{channel}={int(255 * peak)}/255" for channel, peak in sorted(sent_peaks.items())
         )
     if onset_coverage:
-        line += f"  ataques al 100% {onset_coverage[0]}/{onset_coverage[1]}"
+        anticipated, reactive, total = onset_coverage
+        line += f"  ataques {total}, anticipados {anticipated}, reactivos al 100% {reactive}"
     sys.stdout.write("\r" + line if sys.stdout.isatty() else line + "\n")
     sys.stdout.flush()

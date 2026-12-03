@@ -66,6 +66,71 @@ def test_sin_mapa_y_sesion_caducada_restauran_el_detector():
     assert eng.tempo.prior_bpm == 120
 
 
+@pytest.mark.parametrize("delay", [-0.10, 0.10])
+def test_desfase_constante_exige_dos_grupos_independientes(delay):
+    service, eng = LiveBeatMaps(), engine()
+    service.result = TRACK, GRID
+    for i in range(1, 9):
+        t = i * 0.5 + delay
+        mapped = frame(service, eng, t, t, t)
+        if i == 4:
+            # Repetir la observación de los mismos ataques no confirma el desfase.
+            assert frame(service, eng, t + 0.12, t + 0.12, t) is None
+            assert "confirmando desfase" in service.status
+        if i < 8:
+            assert mapped is None
+    assert mapped is not None
+    assert mapped.phase(t + 0.05) == pytest.approx(0.10)
+    assert "ms" in service.diagnostics
+    assert "contratiempos" in service.diagnostics
+    # Un salto borra también la confirmación anterior.
+    assert frame(service, eng, t + 0.14, 9, t) is None
+
+
+def test_contratiempo_desplazado_sigue_siendo_ambiguo():
+    service, eng = LiveBeatMaps(), engine()
+    service.result = TRACK, GRID
+    for i in range(32):
+        t = i * 0.25 + 0.10
+        assert frame(service, eng, t, t, t) is None
+    assert "ambigua" in service.status
+
+
+def test_mapa_lento_permanece_activo_entre_ataques():
+    service, eng = LiveBeatMaps(), engine()
+    period = 60 / 38
+    service.result = TRACK, BeatData(tuple(i * period for i in range(12)))
+    for tick in range(440):
+        t = tick / 50
+        onset = int(t / period) * period
+        mapped = frame(service, eng, t, t, onset)
+        if t > 3 * period + 0.15:
+            assert mapped is not None
+
+
+def test_fase_verificada_tolera_una_seccion_con_golpes_omitidos():
+    service, eng = LiveBeatMaps(), engine()
+    service.result = TRACK, GRID
+    last = 0
+    for tick in range(311):
+        t = tick / 50
+        if tick % 25 == 0 and (t < 2 or tick % 50 == 0):
+            last = t
+        mapped = frame(service, eng, t, t, last)
+    assert mapped is not None
+    assert mapped.period == pytest.approx(0.5)
+
+
+def test_estado_distingue_silencio_y_final_del_mapa():
+    service, eng = LiveBeatMaps(), engine()
+    service.result = TRACK, GRID
+    for t in [18.0, 18.5, 19.0, 19.5]:
+        frame(service, eng, t, t, t)
+    assert "fin del mapa" in service.status
+    assert service.select(eng, AudioState(silent=True), 19.52, 19.57) is None
+    assert "silencio" in service.status
+
+
 def test_catalogo_usa_identidad_duracion_marcas_ordenadas_y_cache(tmp_path, monkeypatch):
     catalog = BeatCatalog(tmp_path)
     mid = "398bf241-7d57-4993-860b-1f9ef496c97f"

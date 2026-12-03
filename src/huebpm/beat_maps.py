@@ -31,6 +31,42 @@ class MapBeat:
         return 1.0
 
 
+@dataclass(frozen=True)
+class PhaseMatch:
+    hits: int = 0
+    total: int = 0
+    rivals: int = 0
+    offset: float | None = None
+    recent_hit: bool = False
+
+    def matches(self, fraction: float = 0.60) -> bool:
+        return (
+            self.hits >= max(4, fraction * self.total)
+            and self.hits > self.rivals + 1
+            and self.recent_hit
+        )
+
+
+def _score(times, beats, center, tolerance):
+    """Mide el encaje alrededor de un desfase, en segundos del reproductor."""
+    lo = bisect_left(beats, times[0] - center - tolerance)
+    hi = bisect_right(beats, times[-1] - center + tolerance)
+    if lo == hi:
+        return PhaseMatch()
+
+    def residual(beat):
+        target = beat + center
+        i = bisect_left(times, target)
+        return min(times[max(0, i - 1):i + 1], key=lambda t: abs(t - target)) - beat
+
+    errors = [residual(t) for t in beats[lo:hi]]
+    hits = [e for e in errors if abs(e - center) <= tolerance]
+    rivals = sum(abs(residual((beats[i] + beats[i + 1]) / 2) - center) <= tolerance
+                 for i in range(lo, hi - 1))
+    return PhaseMatch(len(hits), len(errors), rivals, statistics.median(hits) if hits else None,
+                      any(abs(e - center) <= tolerance for e in errors[-2:]))
+
+
 class MapFollower:
     def __init__(self):
         self.generation = -1
@@ -38,66 +74,109 @@ class MapFollower:
         self.onsets: deque[float] = deque(maxlen=128)
         self.checked = -math.inf
         self.offset: float | None = None
+        self.pending: tuple[float, float] | None = None  # desfase, último ataque del grupo
+        self.match = PhaseMatch()
+        self.reason = "esperando ataques"
 
     def frame(self, generation, playback, data, onset, now, target) -> MapBeat | None:
-        if self.generation != generation:
+        stale = playback is None or now - playback.observed > 1.0
+        if self.generation != generation or stale:
             self.generation = generation
             self.onsets.clear()
             self.since = now
             self.offset = None
             self.checked = -math.inf
-        if playback is None or now - playback.observed > 1.0:
-            self.onsets.clear()
-            self.offset = None
-            self.since = now
+            self.pending = None
+            self.match = PhaseMatch()
+            self.reason = "esperando ataques"
+        if stale:
             return None
         if self.since <= onset <= now and (not self.onsets or onset > self.onsets[-1]):
             self.onsets.append(onset)
-        while self.onsets and self.onsets[0] < now - 4.5:
+        beats = data.beats
+        position = playback.at(target)
+        period = 0.5
+        if beats:
+            i = max(1, min(len(beats) - 1, bisect_right(beats, position)))
+            period = (beats[i] - beats[i - 1]) / playback.speed
+        window = max(4.5, 4 * min(period, 1.6))
+        while self.onsets and self.onsets[0] < now - window:
             self.onsets.popleft()
-        if not data.beats:
+        if not beats:
             self.offset = None
+            self.pending = None
             return None
+        if self.pending and now - self.pending[1] > window:
+            self.pending = None
         if now - self.checked >= 0.10:
             self.checked = now
-            self.offset = self._alignment(playback, data.beats)
-        if self.offset is None or not self.onsets:
-            return None
+            self.offset = self._alignment(playback, beats, period)
         # offset = posición del audio observado menos la marca del catálogo.
-        position = playback.at(target) - self.offset
-        i = bisect_right(data.beats, position)
-        if i == 0 or i == len(data.beats):
+        position -= self.offset or 0.0
+        i = bisect_right(beats, position)
+        if i == 0 or i == len(beats):
+            self.reason = "antes del mapa" if i == 0 else "fin del mapa"
             return None
-        period = (data.beats[i] - data.beats[i - 1]) / playback.speed
-        if not 0.18 <= period <= 1.6 or now - self.onsets[-1] > min(1.25, 1.8 * period):
+        period = (beats[i] - beats[i - 1]) / playback.speed
+        if not 0.18 <= period <= 1.6:
+            self.reason = "periodo fuera de rango"
             return None
-        return MapBeat(target - (position - data.beats[i - 1]) / playback.speed, period)
+        if self.onsets and now - self.onsets[-1] > max(period + 0.10, min(1.25, 1.8 * period)):
+            self.reason = "sin ataques recientes"
+            return None
+        if self.offset is None:
+            return None
+        return MapBeat(target - (position - beats[i - 1]) / playback.speed, period)
 
-    def _alignment(self, playback, beats):
+    def _alignment(self, playback, beats, period):
         if len(self.onsets) < 4:
+            self.match = PhaseMatch()
+            self.reason = f"esperando ataques {len(self.onsets)}/4"
             return None
         times = [playback.at(t) for t in self.onsets]
-        tolerance = 0.070 * playback.speed
-        lo = bisect_left(beats, times[0] - tolerance)
-        hi = bisect_right(beats, times[-1] + tolerance)
-        if hi - lo < 4:
-            return None
+        speed = playback.speed
+        bound = min(0.120, period / 4) * speed
+        tolerance = min(0.070 * speed, bound)
+        agreement = 0.025 * speed
+        if self.offset is not None:
+            # Una fase ya medida admite algún golpe omitido si sigue ganando
+            # al contratiempo y el desfase permanece estable.
+            center = self.offset if abs(self.offset) > tolerance else 0.0
+            held = _score(times, beats, center, tolerance)
+            if (held.matches(0.50) and abs(held.offset - self.offset) <= agreement
+                    and abs(held.offset) <= bound):
+                self.match = held
+                return held.offset
+        match = _score(times, beats, 0.0, tolerance)
+        self.match = match
+        if match.matches():
+            self.pending = None
+            return match.offset
 
-        def error(t):
-            i = bisect_left(times, t)
-            return min((v - t for v in times[max(0, i - 1) : i + 1]), key=abs)
-
-        errors = [error(t) for t in beats[lo:hi]]
-        hits = [e for e in errors if abs(e) <= tolerance]
-        # Si los contratiempos explican tantos ataques como el mapa, la fase es ambigua.
-        rivals = sum(
-            abs(error((beats[i] + beats[i + 1]) / 2)) <= tolerance for i in range(lo, hi - 1)
-        )
-        if len(hits) < max(4, 0.60 * len(errors)) or len(hits) <= rivals + 1:
-            return None
-        if not any(abs(e) <= tolerance for e in errors[-2:]):
-            return None
-        return statistics.median(hits)
+        # La mediana de los ataques cercanos propone un desplazamiento. La
+        # votación se repite con la tolerancia normal y con los contratiempos.
+        coarse = _score(times, beats, 0.0, bound)
+        if coarse.offset is not None and abs(coarse.offset) > tolerance:
+            match = _score(times, beats, coarse.offset, tolerance)
+            self.match = match
+            if match.matches() and abs(match.offset) <= bound:
+                if self.pending is None or abs(self.pending[0] - match.offset) > agreement:
+                    self.pending = match.offset, self.onsets[-1]
+                candidate, cutoff = self.pending
+                fresh = times[bisect_right(self.onsets, cutoff):]
+                if len(fresh) >= 4:
+                    confirmation = _score(fresh, beats, candidate, tolerance)
+                    if (confirmation.matches() and abs(confirmation.offset) <= bound
+                            and abs(confirmation.offset - candidate) <= agreement):
+                        self.pending = None
+                        self.match = confirmation
+                        return confirmation.offset
+                self.reason = "confirmando desfase"
+                return None
+        self.pending = None
+        ambiguous = match.hits >= 4 and match.hits <= match.rivals + 1
+        self.reason = "fase ambigua" if ambiguous else "coincidencias insuficientes"
+        return None
 
 
 class LiveBeatMaps:
@@ -107,6 +186,7 @@ class LiveBeatMaps:
         self.transport: tuple[int, Playback | None] = (0, None)
         self.result: tuple[Track | None, BeatData] = (None, BeatData())
         self.status = "LOCAL"
+        self.diagnostics = ""
         self.stop_event = threading.Event()
         self.follower = MapFollower()
         self.threads = [
@@ -201,10 +281,16 @@ class LiveBeatMaps:
         mapped = self.follower.frame(gen, playback, data, state.last_audio_onset, now, target)
         prior = engine.cfg.prior_bpm
         status = "LOCAL"
+        self.diagnostics = ""
         if fresh:
             reason = "buscando" if key != playback.track else "sin mapa"
             if data.beats:
-                reason = "verificando fase"
+                reason = "silencio" if state.silent else self.follower.reason
+                match = self.follower.match
+                self.diagnostics = f"pulsos {match.hits}/{match.total}, contratiempos {match.rivals}"
+                if match.offset is not None:
+                    ms = 1000 * match.offset / playback.speed
+                    self.diagnostics += f", desfase {ms:+.0f} ms"
             elif data.bpm and engine.clock.bpm:
                 # El catálogo orienta el estimador solo si el audio corrobora
                 # el tempo o una octava. La fase sigue siendo la de Hue.
