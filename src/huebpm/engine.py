@@ -151,6 +151,9 @@ class AnalysisEngine:
         self._last_estimate_t = 0.0
         self._frames_analyzed = 0
         self._last_onset_time = -1e9
+        self._last_audio_onset = -1e9
+        self._onset_confirmed_at = -1e9
+        self._audio_onset_count = 0
         self._last_onset_strength = 0.0
         self._onset_rate = 0.0
         self._beat_strength = 0.0
@@ -185,7 +188,7 @@ class AnalysisEngine:
             sustain = self.sustain.push(f)
         self._frames_analyzed += len(frames)
 
-        self._detect_onsets(frames)
+        self._detect_onsets(frames, wall_t)
         self.chroma.process(samples)
         band_levels = self.bands.update(frames[-1].bands, dt)
         sub_bass = float(self.sub_bass.update(np.array([frames[-1].sub_bass]), dt)[0])
@@ -196,10 +199,14 @@ class AnalysisEngine:
         if silent:
             if self._silence_since is None:
                 self._silence_since = stream_now
-            elif stream_now - self._silence_since > self.cfg.silence_timeout:
+            elif self.clock.locked and stream_now - self._silence_since > self.cfg.silence_timeout:
                 self.clock.reset()
         else:
             self._silence_since = None
+
+        wall_now = self.mapper.to_wall(stream_now)
+        if self.clock.locked and self.clock.is_stale(wall_now):
+            self.clock.reset()
 
         if (
             not silent
@@ -217,9 +224,15 @@ class AnalysisEngine:
                         last_beat_time=self.mapper.to_wall(est.last_beat_time),
                         confidence=est.confidence,
                     ),
-                    self.mapper.to_wall(stream_now),
+                    wall_now,
                 )
 
+        # Una caja seca deja bloques mudos justo donde el render debe
+        # anticipar el golpe siguiente. Mantener el patrón hasta un período.
+        hold = min(self.clock.period or 0.0, self.cfg.silence_timeout)
+        render_silent = (
+            self._silence_since is not None and stream_now - self._silence_since >= hold
+        )
         self.publisher.publish(
             AudioState(
                 t=stream_now,
@@ -232,18 +245,21 @@ class AnalysisEngine:
                 tonality=self.chroma.tonality,
                 sustain=sustain,
                 last_onset_time=self._last_onset_time,
+                last_audio_onset=self._last_audio_onset,
+                onset_confirmed_at=self._onset_confirmed_at,
+                audio_onset_count=self._audio_onset_count,
                 last_onset_strength=self._last_onset_strength,
                 sub_bass=sub_bass,
                 beat_strength=self._beat_strength,
                 onset_rate=self._onset_rate,
                 spectrum_step=spectrum_step,
                 rms=rms,
-                silent=silent,
+                silent=render_silent,
                 frames_analyzed=self._frames_analyzed,
             )
         )
 
-    def _detect_onsets(self, frames) -> None:  # noqa: ANN001
+    def _detect_onsets(self, frames, wall_t: float) -> None:  # noqa: ANN001
         """Guarda y cuenta los golpes fuera de pulso.
 
         Los que caen en el beat ya los cubre la envolvente del reloj;
@@ -260,6 +276,9 @@ class AnalysisEngine:
             if onset is None:
                 continue
             wall = self.mapper.to_wall(onset.t)
+            self._last_audio_onset = wall
+            self._onset_confirmed_at = wall_t
+            self._audio_onset_count += 1
             if self.clock.locked:
                 fase = self.clock.phase(wall)
                 distancia = min(fase, 1.0 - fase)

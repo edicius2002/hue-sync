@@ -16,12 +16,23 @@ import math
 from dataclasses import dataclass
 from typing import Protocol
 
-from ..analysis.beatclock import BeatClock
 from ..config import EffectsConfig
 from ..state import AudioState
 
 Color = tuple[float, float, float]
 Channels = dict[int, Color]
+
+
+class RenderClock(Protocol):
+    @property
+    def locked(self) -> bool: ...
+
+    @property
+    def period(self) -> float | None: ...
+
+    def phase(self, now: float) -> float: ...
+
+    def prediction_weight(self, now: float) -> float: ...
 
 
 @dataclass(frozen=True)
@@ -30,7 +41,7 @@ class RenderContext:
     """Tiempo de pared YA compensado por latencia: es el instante en que la luz
     va a mostrar esto, no aquel en que se calcula."""
     state: AudioState
-    clock: BeatClock
+    clock: RenderClock
     channel_count: int
     cfg: EffectsConfig
 
@@ -53,6 +64,11 @@ class RenderContext:
     """False mientras no haya evidencia suficiente de donde cae el compas. Los
     efectos deben degradar a tratar todos los beats por igual, no inventarse
     un downbeat que no esta."""
+    sent_combo_beats: tuple[tuple[float, float], ...] = ()
+    """Instantes de pulsos ya emitidos y margen de asociación en segundos."""
+
+    def combo_covered(self, onset: float) -> bool:
+        return any(abs(onset - beat) <= margin for beat, margin in self.sent_combo_beats)
 
 
 class Effect(Protocol):
@@ -90,7 +106,8 @@ def beat_envelope(ctx: RenderContext) -> float:
     if ctx.bar_locked and ctx.beat_in_bar != 0:
         level *= 1.0 - cfg.downbeat_accent
 
-    return cfg.beat_floor + (1.0 - cfg.beat_floor) * level
+    now = ctx.now_real if ctx.now_real is not None else ctx.now
+    return cfg.beat_floor + (1.0 - cfg.beat_floor) * level * ctx.clock.prediction_weight(now)
 
 
 def smooth_envelope(ctx: RenderContext) -> float:
@@ -107,7 +124,9 @@ def smooth_envelope(ctx: RenderContext) -> float:
     """
     if not ctx.clock.locked:
         return 1.0
-    return 0.5 + 0.5 * math.cos(2.0 * math.pi * ctx.clock.phase(ctx.now))
+    now = ctx.now_real if ctx.now_real is not None else ctx.now
+    dip = 0.5 - 0.5 * math.cos(2.0 * math.pi * ctx.clock.phase(ctx.now))
+    return 1.0 - dip * ctx.clock.prediction_weight(now)
 
 
 def onset_accent(ctx: RenderContext) -> float:

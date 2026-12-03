@@ -256,3 +256,17 @@ def test_un_campo_sin_parecido_no_inventa_sugerencia(monkeypatch):
     with pytest.raises(ValueError) as exc:
         load_config()
     assert "Quiza querias" not in str(exc.value)
+
+
+def test_latencia_depende_del_dispositivo_y_el_entorno_permite_calibrarla(tmp_path, monkeypatch):
+
+    path = tmp_path / "hue.yaml"
+    path.write_text(
+        "render:\n  latency_compensation_ms: 90\n  latency_by_device_ms:\n    JBL Charge 6: -290\n",
+        encoding="utf8",
+    )
+    cfg = load_config(path)
+    assert cfg.render.compensation_for("Speakers (JBL CHARGE 6) [Loopback]") == -290
+    assert cfg.render.compensation_for("Realtek") == 90
+    monkeypatch.setenv("HUEBPM_RENDER_LATENCY_COMPENSATION_MS", "20")
+    assert load_config(path).render.compensation_for("JBL Charge 6") == 20

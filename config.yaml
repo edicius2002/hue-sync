@@ -70,7 +70,7 @@ analysis:
   # falsos incluso con ruido, y en musica real detecta 3.7 golpes/s contra los
   # 3.9 teoricos de hi-hats en corcheas a 117 BPM.
   onset_delta: 3.5
-  onset_lookahead: 3          # ~16 ms de latencia de confirmacion
+  onset_lookahead: 1          # confirma el ataque tras 5,3 ms a 48 kHz
   onset_min_separation: 0.05
   # Cuanto tiene que alejarse del pulso, en fracciones de beat, para contar
   # como fuera de tiempo. Los que caen en el beat ya los cubre la envolvente.
@@ -134,6 +134,7 @@ effects:
   beat_attack: 0.08
   beat_decay: 4.0          # caida tras el golpe, en unidades de 1/beat
   beat_floor: 0.12         # brillo entre golpes; a 0 parpadea agresivo
+  combo_full_peak: true    # brillo máximo en cada pulso y ataque detectado
 
   # Mapeo frecuencia -> color.
   bass_color: [1.0, 0.12, 0.0]
@@ -253,10 +254,9 @@ effects:
 
 render:
   fps: 50.0
-  # Cuanto ANTES del beat se emite el comando. Calibrado a ojo contra las luces
-  # reales: es la unica forma, el stream de entertainment es UDP unidireccional
-  # y no hay eco que cronometrar. 120 ms era el punto de partida y resulto alto.
-  # No compensa el analisis (el BeatClock predice; su error es 1.8-10.8 ms):
-  # compensa la salida. Medido: 10 ms de cuantizacion del render, 0.07 ms de
-  # send(), y el resto es Zigbee mas la subida del LED.
-  latency_compensation_ms: 50.0
+  # Anticipo de las salidas sin calibración individual.
+  latency_compensation_ms: 90.0
+  # La salida Bluetooth del JBL llega después que las luces. Retrasar el
+  # fotograma conserva juntos el pulso, los ataques reactivos y el color.
+  latency_by_device_ms:
+    JBL Charge 6: -290.0

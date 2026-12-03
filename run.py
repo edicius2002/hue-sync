@@ -91,6 +91,7 @@ def main() -> int:
     )
     p_sync.add_argument("--area", default=None)
     p_sync.add_argument("--dry-run", action="store_true", help="sin bridge, solo consola")
+    p_sync.add_argument("--local-only", action="store_true", help="usar solo el detector de audio sin consultar catálogos")
 
     p_rec = sub.add_parser("record", help="graba el audio del sistema a WAV")
     p_rec.add_argument("out", type=Path)
@@ -158,7 +159,7 @@ def main() -> int:
     if args.command == "sync":
         from huebpm.cli.sync import run_sync
 
-        return run_sync(cfg, args.duration, args.mode, args.area, args.dry_run)
+        return run_sync(cfg, args.duration, args.mode, args.area, args.dry_run, beat_maps=not args.local_only)
 
     if args.command == "record":
         from huebpm.cli.record import run_record
