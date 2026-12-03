@@ -35,7 +35,11 @@ Bridge con focos que sigan emparejados allí, selecciona `output.backend: hue`.
 
 ## Motor y catálogo en la Raspberry Pi
 
-Al abrir `sincronizar.bat`, Windows inicia el motor en la Pi por SSH.
+Al abrir `sincronizar.bat`, el lanzador intenta iniciar el motor en la Pi por SSH.
+Si la conexión falla o el motor remoto no arranca, el mismo lanzador inicia el
+motor en Windows automáticamente. En ese modo estima el pulso a partir del
+audio del JBL y controla los mismos focos, sin consultar el catálogo de la Pi.
+La consola indica qué equipo está ejecutando el motor.
 Windows envía el audio mono del JBL y la posición del reproductor por esa
 conexión. La Pi analiza el audio, calcula ambos canales y devuelve los
 colores a Windows, que los entrega a Home Assistant. Las credenciales y
@@ -54,8 +58,8 @@ y una clave del servidor ya verificada. La Pi necesita Python 3.11 o superior
 con `numpy`, `PyYAML` y `requests`. Para instalar o actualizar el motor desde
 este repositorio, ejecuta `python deploy/install_pi_catalog.py --engine`.
 
-La sesión requiere conexión con la Pi. Puedes probar la captura, el análisis
-y el render con `run.py sync --dry-run --duration 20`. Las letras y ajustes
+Puedes probar la selección del motor, la captura, el análisis
+y el render con `sincronizar.bat --dry-run --duration 20`. Las letras y ajustes
 de Lyrica se guardan en su propia biblioteca de la Pi.
 
 ## Estado

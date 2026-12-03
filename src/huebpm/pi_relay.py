@@ -9,7 +9,7 @@ from contextlib import ExitStack, suppress
 from dataclasses import asdict
 
 from .audio.capture import LoopbackCapture, resolve_device
-from .cli.sync import open_output
+from .cli.sync import open_output, run_sync
 from .effects.modes import get_effect
 from .media import poll_playback
 from .pi_engine import read_message, write_message
@@ -38,6 +38,42 @@ class PlaybackRelay:
 
 class AudioGap(Exception):
     """El motor debe tomar una referencia nueva tras una pausa del enlace."""
+
+
+class PiUnavailable(Exception):
+    """El transporte SSH o el motor remoto no están disponibles."""
+
+
+def _startup_message(proc):
+    # ConnectTimeout cubre SSH. El saludo del proceso remoto también tiene un límite.
+    timeout = threading.Timer(12, proc.kill)
+    timeout.start()
+    try:
+        return read_message(proc.stdout)
+    finally:
+        timeout.cancel()
+        timeout.join()
+
+
+def _connect_engine(resources, command):
+    try:
+        proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        resources.callback(close_link, proc)
+        hello = _startup_message(proc)
+    except EOFError as exc:
+        raise PiUnavailable("No se recibió el saludo del motor por SSH.") from exc
+    except (OSError, ValueError) as exc:
+        raise PiUnavailable(str(exc)) from exc
+    if not isinstance(hello, dict) or hello.get("engine") != 1 or not hello.get("host"):
+        raise PiUnavailable("El motor remoto no respondió con una versión compatible.")
+    return proc, hello["host"]
+
+
+def _send_to_pi(proc, message):
+    try:
+        write_message(proc.stdin, message)
+    except OSError as exc:
+        raise PiUnavailable("Se perdió el enlace SSH.") from exc
 
 
 class AudioRelay:
@@ -78,6 +114,7 @@ def run_pi_sync(cfg, duration, mode, area_id, dry_run, beat_maps=True):
 
 def _session(cfg, duration, mode, area_id, dry_run, beat_maps):
     host = os.environ.get("HUE_SYNC_PI_HOST", "bodas")
+    started = None
     command = [
         "ssh",
         "-T",
@@ -103,12 +140,8 @@ def _session(cfg, duration, mode, area_id, dry_run, beat_maps):
         cfg.render.compensation_for(device.name)
         capture = LoopbackCapture(device, cfg.audio.blocksize, cfg.audio.buffer_seconds)
         with ExitStack() as resources:
-            proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-            resources.callback(close_link, proc)
-            hello = read_message(proc.stdout)
-            if hello.get("engine") != 1:
-                raise ValueError("Versión del motor incompatible. Actualiza el motor en la Pi.")
-            print(f"Motor de luces en {hello['host']}.", flush=True)
+            print(f"Conectando por SSH a {host}...", flush=True)
+            proc, engine_host = _connect_engine(resources, command)
             session, channels = open_output(cfg, area_id, dry_run)
             if session:
                 resources.callback(session.stop)
@@ -122,10 +155,14 @@ def _session(cfg, duration, mode, area_id, dry_run, beat_maps):
                 ).start()
                 resources.callback(media.stop.set)
             resources.callback(capture.stop)
-            write_message(
-                proc.stdin,
+            render_config = asdict(cfg)
+            # El PC aplica la configuración de los focos al abrir la salida física.
+            # El render remoto solo necesita el tipo de salida y el número de canales.
+            render_config["output"] = {"backend": cfg.output.backend}
+            _send_to_pi(
+                proc,
                 {
-                    "config": asdict(cfg),
+                    "config": render_config,
                     "device": asdict(device),
                     "duration": duration,
                     "mode": mode,
@@ -137,20 +174,32 @@ def _session(cfg, duration, mode, area_id, dry_run, beat_maps):
             audio = None
             while True:
                 try:
-                    frame = read_message(proc.stdout)
+                    frame = _startup_message(proc) if audio is None else read_message(proc.stdout)
                 except EOFError:
-                    return proc.wait(timeout=5)
+                    try:
+                        status = proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired as exc:
+                        raise PiUnavailable("El motor dejó de responder por SSH.") from exc
+                    if status == 255 or audio is None:
+                        raise PiUnavailable(f"SSH o el motor remoto terminó con código {status}.") from None
+                    return status
+                except (OSError, ValueError) as exc:
+                    raise PiUnavailable(str(exc)) from exc
+                if not isinstance(frame, dict) or not {"colors", "options"} <= frame.keys():
+                    raise PiUnavailable("El motor remoto devolvió un cuadro incompatible.")
                 if audio is None:
+                    print(f"Motor de luces en {engine_host}.", flush=True)
                     capture.start()
                     audio = AudioRelay(capture.buffer, device.samplerate)
+                    started = time.monotonic()
                 colors = {int(i): tuple(rgb) for i, rgb in frame["colors"].items()}
                 pcm = audio.packet()
                 delivered = True
                 if session:
                     delivered = session.send(colors, **frame["options"])
                     session.keepalive()
-                write_message(
-                    proc.stdin,
+                _send_to_pi(
+                    proc,
                     {
                         "delivered": delivered,
                         "failed": getattr(session, "failed_frames", 0),
@@ -160,6 +209,13 @@ def _session(cfg, duration, mode, area_id, dry_run, beat_maps):
                 )
     except KeyboardInterrupt:
         return 0
+    except PiUnavailable as exc:
+        print(f"{host} no disponible ({exc}). Motor de luces en Windows.", flush=True)
+        if duration and started is not None:
+            duration -= time.monotonic() - started
+            if duration <= 0:
+                return 0
+        return run_sync(cfg, duration, mode, area_id, dry_run, beat_maps=False)
     except (EOFError, OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
         print(f"No se pudo completar la sesión con {host}: {exc}")
         return 1

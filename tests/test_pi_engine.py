@@ -5,7 +5,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from huebpm import pi_relay
 from huebpm.audio.ringbuffer import RingBuffer
+from huebpm.config import Config
 from huebpm.media import Playback, Track
 from huebpm.pi_engine import FrameOutput, read_message, write_message
 from huebpm.pi_relay import AudioGap, AudioRelay, PlaybackRelay
@@ -50,3 +52,45 @@ def test_paused_audio_feeds_silence_and_a_backlog_requests_resync(monkeypatch):
     pc.write(np.ones(251, dtype=np.float32))
     with pytest.raises(AudioGap):
         audio.packet()
+
+
+@pytest.mark.parametrize("reply", [None, b"", b"not-json\n", b'{"engine":2}\n'])
+def test_unavailable_engine_starts_windows_with_same_options(monkeypatch, reply):
+    cfg = Config()
+    monkeypatch.setattr(pi_relay, "resolve_device", lambda *args: SimpleNamespace(name="JBL"))
+    monkeypatch.setattr(pi_relay, "LoopbackCapture", lambda *args: None)
+    proc = SimpleNamespace(
+        stdout=io.BytesIO(reply or b""),
+        stdin=io.BytesIO(),
+        wait=lambda timeout: 255,
+        kill=lambda: None,
+    )
+
+    def ssh(*args, **kwargs):
+        if reply is None:
+            raise FileNotFoundError("ssh")
+        return proc
+
+    def local(config, duration, mode, area, dry_run, beat_maps):
+        assert config is cfg and (duration, mode, area, dry_run, beat_maps) == (
+            8,
+            "combo",
+            None,
+            True,
+            False,
+        )
+        assert reply is None or proc.stdout.closed
+        return 7
+
+    monkeypatch.setattr(pi_relay.subprocess, "Popen", ssh)
+    monkeypatch.setattr(pi_relay, "run_sync", local)
+    assert pi_relay.run_pi_sync(cfg, 8, "combo", None, True) == 7
+
+
+def test_audio_device_error_is_reported_without_starting_another_engine(monkeypatch):
+    def missing_device(*args):
+        raise ValueError("JBL desconectado")
+
+    monkeypatch.setattr(pi_relay, "resolve_device", missing_device)
+    monkeypatch.setattr(pi_relay, "run_sync", lambda *args, **kwargs: pytest.fail("otro motor"))
+    assert pi_relay.run_pi_sync(Config(), None, None, None, True) == 1
