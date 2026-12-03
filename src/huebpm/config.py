@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from dataclasses import dataclass, field, fields
 from difflib import get_close_matches
 from pathlib import Path
@@ -207,9 +208,7 @@ class AnalysisConfig:
     confianza oscila entre 0.03 y 0.27 sobre el mismo tema, asi que con un
     solo umbral la feature entra y sale cada pocos segundos."""
     downbeat_offset_hold: int = 8
-    """Compases que otra posicion tiene que ganar de forma sostenida antes de
-    mover el "1". Un downbeat estable pero desplazado es util; uno correcto a
-    ratos, no."""
+    """Pulsos de evidencia para confirmar el primer tiempo, contados por compases completos."""
 
 
 @dataclass
@@ -254,6 +253,8 @@ class EffectsConfig:
     """Brillo entre golpes. A cero la luz parpadea de forma agresiva."""
     combo_full_peak: bool = False
     """Lleva combo al brillo máximo en cada pulso del reloj y cada ataque confirmado."""
+    combo_offbeat_flashes: bool = True
+    """Permite que los ataques entre pulsos provoquen destellos con el reloj enganchado."""
 
     bass_color: tuple[float, float, float] = (1.0, 0.12, 0.0)
     mid_color: tuple[float, float, float] = (0.1, 1.0, 0.25)
@@ -286,7 +287,7 @@ class EffectsConfig:
     idle_brightness: float = 0.07
     """Estado en reposo cuando no suena nada: tenue y fijo, nunca apagado."""
 
-    channel_modes: tuple[str, ...] = ("combo", "harmony")
+    channel_modes: tuple[str, ...] = ("combo", "combo")
     """Un LOOK por canal, en orden de canal.
 
     Toma los nombres reales de modo, no alias: un modo es un look y tiene un
@@ -515,11 +516,20 @@ class EffectsConfig:
 
 
 @dataclass
+class OutputConfig:
+    backend: str = "hue"
+    url: str = "http://127.0.0.1:8123"
+    lights: tuple[str, ...] = ()
+    max_fps: float = 4.0
+
+
+@dataclass
 class Config:
     audio: AudioConfig = field(default_factory=AudioConfig)
     analysis: AnalysisConfig = field(default_factory=AnalysisConfig)
     render: RenderConfig = field(default_factory=RenderConfig)
     effects: EffectsConfig = field(default_factory=EffectsConfig)
+    output: OutputConfig = field(default_factory=OutputConfig)
     env_overrides: list[str] = field(default_factory=list)
     """Que se piso desde el entorno. Se muestra al arrancar para que no haya
     ajustes activos que uno no recuerde haber puesto."""
@@ -628,6 +638,7 @@ def apply_env_overrides(cfg: Config, entorno: dict[str, str] | None = None) -> l
         "ANALYSIS": cfg.analysis,
         "RENDER": cfg.render,
         "EFFECTS": cfg.effects,
+        "OUTPUT": cfg.output,
     }
     for clave, valor in entorno.items():
         if not clave.startswith(ENV_PREFIX):
@@ -688,7 +699,18 @@ def load_config(path: Path | str | None = None) -> Config:
         _apply(cfg.analysis, data.get("analysis"))
         _apply(cfg.render, data.get("render"))
         _apply(cfg.effects, data.get("effects"))
+        _apply(cfg.output, data.get("output"))
     cfg.env_overrides = apply_env_overrides(cfg)
+    if cfg.output.backend not in ("hue", "zha"):
+        raise ValueError("output.backend debe ser hue o zha.")
+    lights = cfg.output.lights
+    if not isinstance(lights, tuple) or not all(
+        isinstance(e, str) and re.fullmatch(r"light\.[a-z0-9_]+|(?:[0-9a-f]{2}:){7}[0-9a-f]{2}", e)
+        for e in lights
+    ) or len(set(lights)) != len(lights):
+        raise ValueError("output.lights debe listar entidades light.* o direcciones Zigbee en minúsculas sin repetir.")
+    if type(cfg.output.max_fps) not in (int, float) or not 0 < cfg.output.max_fps <= 50:
+        raise ValueError("output.max_fps debe ser mayor que cero y como máximo 50.")
     return cfg
 
 

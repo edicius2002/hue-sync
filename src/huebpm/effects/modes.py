@@ -93,7 +93,11 @@ def combo_predicted_beat(ctx: RenderContext) -> float | None:
     if not period or ctx.clock.prediction_weight(now) <= 0:
         return None
     phase = ctx.clock.phase(ctx.now)
-    if phase * period < 0.060:
+    hold = 0.060
+    if ctx.bar_locked and ctx.beat_in_bar == 0:
+        # Sostener el "1" conserva el máximo de los demás pulsos y ataques.
+        hold += ctx.cfg.downbeat_accent * min(0.120, period / 2)
+    if phase * period < hold:
         return ctx.now - phase * period
     until_next = (1.0 - phase) * period
     if until_next <= 0.5 / ctx.render_fps:
@@ -112,18 +116,20 @@ class ComboEffect:
 
     def render(self, ctx: RenderContext) -> Channels:
         color = spectrum_color(ctx)
-        covered_accent = ctx.combo_covered(ctx.state.last_onset_time)
-        if not covered_accent:
+        now = ctx.now_real if ctx.now_real is not None else ctx.now
+        follow_onsets = (ctx.cfg.combo_offbeat_flashes or not ctx.clock.locked
+                         or ctx.clock.prediction_weight(now) <= 0)
+        accent = follow_onsets and not ctx.combo_covered(ctx.state.last_onset_time)
+        if accent:
             color = apply_onset_flash(ctx, color)
         peak = max(color)
         if ctx.cfg.combo_full_peak and peak > 0:
-            now = ctx.now_real if ctx.now_real is not None else ctx.now
-            reactive = (0 <= now - ctx.state.onset_confirmed_at < 0.060
+            reactive = (follow_onsets and 0 <= now - ctx.state.onset_confirmed_at < 0.060
                         and not ctx.combo_covered(ctx.state.last_audio_onset))
             if reactive or combo_predicted_beat(ctx) is not None:
                 return fill(tuple(value / peak for value in color), ctx.channel_count)
         envelope = beat_envelope(ctx)
-        brillo = min(1.0, envelope + (0 if covered_accent else onset_accent(ctx)))
+        brillo = min(1.0, envelope + (onset_accent(ctx) if accent else 0))
         if ctx.cfg.combo_full_peak and peak > 0 and envelope > ctx.cfg.beat_floor:
             # Recupera el brillo perdido al mezclar bandas en proporción al pulso.
             strength = (envelope - ctx.cfg.beat_floor) / (1.0 - ctx.cfg.beat_floor)

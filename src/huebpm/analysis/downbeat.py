@@ -4,11 +4,9 @@ El BeatClock sabe *cuando* cae cada beat pero no cual de ellos es el primero
 del compas. Sin eso, cambiar de color "en el beat" cae en un tiempo cualquiera
 y se ve arbitrario aunque este perfectamente sincronizado.
 
-La idea es simple y barata: casi toda la musica en 4/4 pone mas peso en graves
-en el 1 (y algo en el 3). Acumulando la energia de graves de cada beat en un
-histograma modulo 4, el maximo senala el downbeat. Se acumula con decaimiento
-para que un cambio de seccion pueda reubicar el compas sin arrastrar la
-historia entera.
+Se compara el ataque de graves por posición sobre compases completos. Solo se
+publica el "1" cuando una posición domina de forma sostenida. El decaimiento
+permite seguir un cambio de sección.
 """
 
 from __future__ import annotations
@@ -33,58 +31,49 @@ class BarTracker:
         self.unlock_confidence = unlock_confidence
         self.offset_hold = offset_hold
         self._scores = np.zeros(beats_per_bar, dtype=np.float64)
-        self._beats_seen = 0
-        self._locked = False
-        self._offset = 0
-        self._candidate = 0
-        self._candidate_votes = 0
+        self._bar = np.zeros_like(self._scores)
+        self.reset()
 
     def reset(self) -> None:
         """Se llama cuando el reloj cambia de tempo o de fase: el histograma
         anterior ya no corresponde a los mismos beats."""
         self._scores[:] = 0.0
+        self._last_beat: int | None = None
         self._beats_seen = 0
         self._locked = False
+        self._offset = 0
+        self._candidate = None
         self._candidate_votes = 0
 
     def push_beat(self, beat_index: int, energy: float) -> None:
-        self._scores *= self.decay
-        self._scores[beat_index % self.beats_per_bar] += energy
+        if self._last_beat is not None and beat_index != self._last_beat + 1:
+            self.reset()
+        self._last_beat = beat_index
+        self._bar[beat_index % self.beats_per_bar] = energy
         self._beats_seen += 1
-        self._update_lock()
+        if self._beats_seen % self.beats_per_bar == 0:
+            # Las posiciones deben tener el mismo número y antigüedad de votos.
+            self._scores *= self.decay ** self.beats_per_bar
+            self._scores += self._bar
+            self._update_lock()
 
     def _update_lock(self) -> None:
-        """Histeresis en el enganche y estabilidad en la posicion del "1".
-
-        Sin esto la feature es inservible en musica real. Medido en vivo con
-        Billie Jean: la confianza oscila entre 0.03 y 0.27 rozando el umbral,
-        asi que enganchaba y desenganchaba cada pocos segundos, y cuando el
-        histograma queda casi plano el argmax salta de posicion. El resultado
-        era que el color cambiaba en un tiempo distinto cada vez, que se ve
-        peor que no cambiarlo nunca.
-
-        Se separan dos umbrales, y sobre todo la posicion del "1" solo se
-        mueve si otra le gana de forma sostenida durante varios compases. Un
-        downbeat estable pero desplazado es util; uno correcto a ratos, no.
-        """
-        conf = self.confidence
-        if self._locked:
-            if conf < self.unlock_confidence:
-                self._locked = False
-        elif conf >= self.min_confidence:
-            self._locked = True
-
+        """Confirma un único candidato sobre compases completos."""
         mejor = int(np.argmax(self._scores))
-        if mejor == self._offset:
+        umbral = (self.unlock_confidence if self._locked and mejor == self._offset
+                  else self.min_confidence)
+        if self.ambiguous or self.confidence < umbral or self._bar.max() <= 0:
+            self._locked = False
+            self._candidate = None
             self._candidate_votes = 0
-        elif mejor == self._candidate:
-            self._candidate_votes += 1
-            if self._candidate_votes >= self.offset_hold:
-                self._offset = mejor
-                self._candidate_votes = 0
-        else:
+            return
+        if mejor != self._candidate:
             self._candidate = mejor
-            self._candidate_votes = 1
+            self._candidate_votes = 0
+        self._candidate_votes += self.beats_per_bar
+        self._locked = self._candidate_votes >= self.offset_hold
+        if self._locked:
+            self._offset = mejor
 
     @property
     def offset(self) -> int:
@@ -115,14 +104,7 @@ class BarTracker:
 
     @property
     def ambiguous(self) -> bool:
-        """True si el segundo tiempo mas fuerte casi empata con el primero.
-
-        Pasa siempre que el bombo va en 1 y 3 con la misma fuerza, que es el
-        patron mas comun del pop y el rock. Sabemos donde esta la rejilla del
-        compas pero no cual de los dos es el "1": el efecto puede acabar
-        cambiando de color en el 3. Se desplaza medio compas y se nota, pero
-        sigue siendo rítmico y consistente, que es lo que importa para luces.
-        """
+        """True si falta señal o el segundo tiempo casi empata con el primero."""
         if self._scores.sum() <= 0:
             return True
         ordenados = np.sort(self._scores)[::-1]
@@ -130,10 +112,7 @@ class BarTracker:
 
     @property
     def locked(self) -> bool:
-        """Ojo con la ambiguedad de medio compas: si el bombo cae en el 1 y en
-        el 3 con la misma fuerza, no hay forma de distinguirlos y el detector
-        puede quedarse en el 3. Para luces eso desplaza el cambio de color
-        medio compas, que se nota pero no arruina la sincronia."""
+        """Hay una posición dominante y sostenida que el render puede acentuar."""
         return self._locked
 
     def beat_in_bar(self, beat_index: int) -> int:

@@ -41,6 +41,7 @@ from ..hue.client import EntertainmentSession
 from ..hue.rest import BridgeError
 from ..state import AudioState
 from ..timing import RateLimiter, TimerResolution
+from ..zha import ZhaError, ZhaSession
 
 
 class DelayedRender:
@@ -61,6 +62,13 @@ class DelayedRender:
             return replace(ctx, state=AudioState(silent=True)), "LOCAL (esperando salida)", ""
         return self.last
 
+    def next_onset_in(self, ctx: RenderContext) -> float | None:
+        # Con audio Bluetooth ya conocemos los ataques en el tramo retenido.
+        for future, _, _ in self.pending:
+            if future.state.audio_onset_count > ctx.state.audio_onset_count:
+                return max(0.0, future.now - ctx.now)
+        return None
+
 
 def run_sync(
     cfg: Config,
@@ -78,6 +86,13 @@ def run_sync(
     idle_effect = IdleEffect()
     controls_shape_valid = _output_controls_valid(None, cfg.effects)
 
+    if cfg.output.backend == "zha" and area_id:
+        print("--area solo se aplica a Hue. Para ZHA usa output.lights.")
+        return 1
+    if cfg.output.backend == "zha" and not dry_run and not cfg.output.lights:
+        print("Elige los focos en output.lights. Consulta run.py zha-lights.")
+        return 1
+
     device = resolve_device(cfg.audio.device_index, cfg.audio.device_name)
     try:
         compensation_ms = cfg.render.compensation_for(device.name)
@@ -94,8 +109,17 @@ def run_sync(
     analyzer = LiveAnalyzer(capture, engine)
 
     session = None
-    channel_count = 1
-    if not dry_run:
+    channel_count = (len(cfg.output.lights) or 1) if cfg.output.backend == "zha" else 1
+    if not dry_run and cfg.output.backend == "zha":
+        session = ZhaSession(cfg.output)
+        try:
+            session.start()
+        except (ZhaError, ValueError) as exc:
+            session.stop()
+            print(exc)
+            return 1
+        print(f"Salida ZHA: {', '.join(session.entities)} (hasta {cfg.output.max_fps:g} Hz)")
+    elif not dry_run:
         try:
             creds = load_hue_credentials()
         except (FileNotFoundError, ValueError) as exc:
@@ -120,7 +144,7 @@ def run_sync(
     composition = CompositionEffect(effect, channel_modes)
     composition_valid = composition.is_valid(channel_count, cfg.effects)
     active_modes = channel_modes if composition_valid else (effect.name,) * channel_count
-    combo_channels = [i for i, name in enumerate(active_modes) if name == "combo"]
+    combo_channels = tuple(i for i, name in enumerate(active_modes) if name == "combo")
     controls_valid = controls_shape_valid and _output_controls_valid(channel_count, cfg.effects)
 
     print(f"Audio:  [{device.index}] {device.name} @ {device.samplerate} Hz")
@@ -160,6 +184,7 @@ def run_sync(
     limiter = RateLimiter(cfg.render.fps)
     started = time.perf_counter()
     sent = failed = 0
+    zha_shutdown_error = False
     next_status = 0.0
     previous_colors: dict[int, Color] = {}
     peak_references: dict[int, float] = {}
@@ -225,7 +250,27 @@ def run_sync(
                 )
                 previous_colors = channels.copy()
 
-                delivered = session is None or session.send(channels)
+                if session is not None and cfg.output.backend == "zha":
+                    until_beat = None
+                    if (track_peaks and predicted is None and ctx.clock.locked and ctx.clock.period
+                            and ctx.clock.prediction_weight(ctx.now_real) > 0):
+                        until_beat = (1 - ctx.clock.phase(ctx.now)) * ctx.clock.period
+                    # Un ataque real fuera de la rejilla también tiene prioridad.
+                    full_peak = track_peaks and any(max(channels[i]) == 1 for i in combo_channels)
+                    if full_peak:
+                        until_beat = None
+                    elif track_peaks and delay and (
+                        cfg.effects.combo_offbeat_flashes or not ctx.clock.locked
+                        or ctx.clock.prediction_weight(ctx.now_real) <= 0
+                    ):
+                        until_onset = delay.next_onset_in(ctx)
+                        if until_onset is not None:
+                            until_beat = min(until_onset, until_beat) if until_beat is not None else until_onset
+                    delivered = session.send(channels, next_beat_in=until_beat,
+                                             rhythmic_channels=combo_channels if track_peaks else (),
+                                             transition=0)
+                else:
+                    delivered = session is None or session.send(channels)
                 if delivered and predicted is not None and (not sent_beats or predicted != sent_beats[-1]):
                     sent_beats.append(predicted)
                 if session is not None:
@@ -238,7 +283,7 @@ def run_sync(
                                 full_onsets += 1
                         for channel, rgb in channels.items():
                             sent_peaks[channel] = max(sent_peaks.get(channel, 0.0), max(rgb))
-                    else:
+                    elif delivered is False:
                         failed += 1
                     last_onset_count = state.audio_onset_count
                     session.keepalive()
@@ -247,11 +292,15 @@ def run_sync(
                     next_status = now + (0.1 if sys.stdout.isatty() else 15.0)
                     last_source = source
                     details = f"{source} | {diagnostics}" if diagnostics else source
-                    _status(state, engine, channels, sent, failed, limiter,
+                    lost = session.failed_frames if isinstance(session, ZhaSession) else 0
+                    _status(state, engine, channels, sent - lost, failed + lost, limiter,
                             active.name, lookahead, details, sent_peaks,
                             (anticipated_onsets, full_onsets, last_onset_count) if session and combo_channels
                             and cfg.effects.combo_full_peak else None)
                     sent_peaks.clear()
+    except ZhaError as exc:
+        print(f"Error de salida ZHA: {exc}")
+        return 1
     except KeyboardInterrupt:
         pass
     finally:
@@ -261,14 +310,22 @@ def run_sync(
         analyzer.stop()
         capture.stop()
         if session is not None:
-            session.stop()
+            try:
+                session.stop()
+            except ZhaError as exc:
+                # Una última petición puede terminar después del último frame.
+                print(f"Error al finalizar la salida ZHA: {exc}")
+                sent -= 1
+                failed += 1
+                zha_shutdown_error = True
             print("Sesion de streaming cerrada.")
 
     if session is not None:
-        print(f"Paquetes: {sent} enviados, {failed} fallidos")
+            lost = session.failed_frames if isinstance(session, ZhaSession) else 0
+            print(f"Paquetes: {sent - lost} enviados, {failed + lost} fallidos")
     print(f"Jitter del loop: media {limiter.jitter.mean_ms:.2f} ms, "
           f"max {limiter.jitter.max_ms:.2f} ms")
-    return 0
+    return 1 if zha_shutdown_error else 0
 
 
 def _limit_ceiling(
@@ -410,10 +467,10 @@ def _status(state, engine, channels, sent, failed, limiter, mode, now,
     # o en 0.28 (rozando el umbral y solo hay que bajarlo un poco).
     indice = engine.clock.beat_index(now)
     if engine.bars.locked and indice is not None:
-        # El '?' avisa de que el 1 y el 3 empatan: la rejilla es correcta pero
-        # el compas puede estar desplazado medio compas.
-        duda = "?" if engine.bars.ambiguous else " "
-        compas = f"{engine.bars.beat_in_bar(indice) + 1}/{engine.bars.beats_per_bar}{duda}"
+        compas = f"{engine.bars.beat_in_bar(indice) + 1}/{engine.bars.beats_per_bar}"
+    elif (indice is not None and engine.bars.confidence >= engine.bars.min_confidence
+          and engine.bars.ambiguous):
+        compas = "?"
     else:
         compas = "-"
 

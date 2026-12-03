@@ -1,11 +1,37 @@
 # Hue BPM Sync
 
-Sincronizador de luces Philips Hue con deteccion de BPM en tiempo real desde el
-audio de salida de Windows, por la Entertainment API (streaming DTLS, no la
-REST lenta).
+Sincronizador de focos Philips Hue con el audio de Windows. Detecta el tempo,
+predice el próximo pulso y calcula el color de cada canal. Admite Hue
+Entertainment y focos emparejados al SONOFF mediante Home Assistant y ZHA.
 
-Funciona de extremo a extremo: `run.py sync` captura el audio del sistema,
-detecta el tempo, predice el proximo beat y manda color a las luces a 50 Hz.
+## Salida por el SONOFF de esta PC
+
+`config.yaml` selecciona `output.backend: zha`. El canal 0 controla `moon`
+por su dirección Zigbee. El canal 1 controla `light.third_reality_inc_3rpl01084z`.
+Ambos siguen el mismo pulso en modo `combo`.
+ZHA mantiene el control del puerto USB en WSL.
+
+1. Ejecuta `.\.venv\Scripts\python.exe run.py zha-lights` para ver las luces
+   registradas. En el primer inicio, pega el token en la consola y pulsa Enter.
+   La entrada está oculta. Tras validarlo, la aplicación lo guarda en el
+   Administrador de credenciales de Windows para esta instancia de Home Assistant.
+   Puedes crearlo en **Perfil → Seguridad → Tokens de acceso
+   de larga duración**. También puedes proporcionar `HA_TOKEN` en el entorno
+   del proceso. La consulta del inventario utiliza la API de plantillas.
+2. Ejecuta `sincronizar.bat`. La aplicación comprueba que ambas luces estén
+   disponibles y admitan color antes de enviar el primer efecto.
+
+El render evalúa ambos canales a 50 Hz. Cuando coinciden el brillo y la orden
+de color, pide el cambio para ambas luces en una sola llamada a Home Assistant.
+La cadencia efectiva depende de la lámpara y de ZHA. En `combo`, el pico
+de brillo es inmediato y el color puede fundirse hasta 200 ms entre pulsos.
+Con `combo_offbeat_flashes: false`, el reloj marca los destellos mientras
+tiene pulso y los ataques del audio toman el relevo al perderlo. Cada entidad
+admite una sola sesión de salida. El perfil JBL Charge 6 anticipa los pulsos
+100 ms para compensar el tiempo observado entre la orden y la publicación del
+brillo en Home Assistant. [Mediciones de los dos focos](docs/mediciones-destellos-zha.md)
+Los focos conservan el último color al salir. Para utilizar el
+Bridge con focos que sigan emparejados allí, selecciona `output.backend: hue`.
 
 ## Estado
 
@@ -48,6 +74,10 @@ py -3.11 -m venv .venv
 ```
 
 ### Lo principal
+
+En Windows, haz doble clic en `sincronizar.bat` para iniciar la sincronización.
+Ambas luces usan `combo` con el rango de brillo completo (0–100 %).
+Para detenerla, pulsa `Ctrl+C` en la ventana.
 
 ```powershell
 # Luces sincronizadas con lo que suene en el PC.
@@ -389,9 +419,9 @@ Por eso puede subir el brillo durante la fraccion `beat_attack` ANTERIOR al
 golpe. Combinado con `latency_compensation_ms`, el comando sale del PC antes
 del beat y la luz enciende justo en el.
 
-El compas tambien pesa: en todos los modos con pulso el "1" pega mas fuerte que
-el resto de tiempos (`downbeat_accent`). Esa es hoy la unica salida del
-`BarTracker`, desde que `bars` se retiro.
+Cuando el detector confirma el primer tiempo, `downbeat_accent` modula la
+envolvente. En `combo` con `combo_full_peak` activo, los cuatro pulsos alcanzan
+el máximo y el primero lo sostiene más tiempo.
 
 `sustain` es un modo nuevo y no cambia `combo`: solo deja el destello por beat
 cuando coinciden una envolvente estable y contenido tonal. El detector mide el
@@ -510,41 +540,13 @@ Coste: 1.4% de un nucleo sobre lo que ya habia.
 
 ## Limites del seguimiento de compas
 
-Medido sobre grabaciones reales, no sobre sintetico:
-
-| tema | confianza | resultado |
-|------|-----------|-----------|
-| Billie Jean (backbeat claro) | 0.133 | engancha, marcado **AMBIGUO** |
-| Summer (house four-on-the-floor) | 0.051 | no engancha, correctamente |
-
-Dos limitaciones que conviene tener presentes:
-
-**Ambiguedad de medio compas.** El patron mas comun del pop y el rock pone el
-bombo en el 1 y en el 3 con la misma fuerza. Se detecta la rejilla del compas
-sin problema —esos dos tiempos se llevan el 70% de la energia frente al 30% de
-los otros dos— pero no hay forma de saber cual de los dos empieza el compas.
-El efecto puede acabar cambiando de color en el 3. Se nota, pero sigue siendo
-ritmico y consistente. `sync` lo marca con un `?` junto al numero de compas y
-`analyze` lo dice explicitamente.
-
-**No funciona en four-on-the-floor.** En house y buena parte del EDM el bombo
-pega exactamente igual en los cuatro tiempos: no hay acento por tiempo que
-medir. Eso no es un fallo de la grabacion, es la definicion del genero. El
-compas ahi se marca con cambios de armonia y estructura cada 8 o 16 compases,
-que es territorio de los issues #7 y #8. Cuando no hay enganche los efectos
-degradan a tratar todos los beats por igual.
-
-**La estabilidad importa mas que el acierto.** La primera version usaba un
-solo umbral y en vivo la confianza oscila entre 0.03 y 0.27 sobre el mismo
-tema, asi que enganchaba y desenganchaba cada pocos segundos y el "1" saltaba
-de posicion. El color cambiaba en un tiempo distinto cada vez, que se ve peor
-que no cambiarlo nunca. Con histeresis (0.14 para enganchar, 0.07 para soltar)
-y exigiendo 8 compases antes de mover el downbeat, los cambios de posicion
-pasaron de 13 a 0 sobre la misma grabacion.
-
-**El umbral sigue siendo el parametro mas fragil del proyecto**, calibrado
-sobre dos canciones. Si aparece material que engancha cuando no deberia, es el
-primer sitio donde mirar.
+El detector compara el ataque de graves alrededor de cada pulso a lo largo de
+compases completos. Con la configuración de cuatro tiempos, exige ocho pulsos
+de evidencia antes de publicar una posición. Si el bombo cae igual de fuerte
+en el primero y el tercero, puede seguir el pulso y dejar el compás sin marcar.
+La consola muestra `?` cuando hay estructura y empatan varios tiempos fuertes.
+En música con bajo sincopado o poco contraste entre los golpes, la cobertura
+del primer tiempo es limitada. [Mediciones con canciones y controles sintéticos](docs/mediciones-compases.md)
 
 ## Nota de diseno: numero de canales
 

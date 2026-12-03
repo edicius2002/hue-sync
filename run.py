@@ -72,6 +72,7 @@ def main() -> int:
     p_reg.add_argument("--timeout", type=float, default=60.0)
 
     sub.add_parser("areas", help="lista las entertainment areas del bridge")
+    sub.add_parser("zha-lights", help="lista las luces del SONOFF en Home Assistant")
 
     p_identify = sub.add_parser("identify", help="identifica las luces por canal Entertainment")
     p_identify.add_argument("--seconds", type=float, default=6.0, help="segundos por canal")
@@ -145,6 +146,23 @@ def main() -> int:
             print(exc)
             return 1
         return run_areas(creds.bridge_ip, creds.username)
+
+    if args.command == "zha-lights":
+        from huebpm.zha import ZhaError, ZhaSession
+
+        session = ZhaSession(cfg.output)
+        try:
+            lights = session.lights()
+            for light in lights:
+                print(f"{light['entity']}  {light['ieee']}  {light['state']}")
+            if not lights:
+                print("ZHA aún no tiene focos.")
+        except (ZhaError, ValueError) as exc:
+            print(exc)
+            return 1
+        finally:
+            session.stop()
+        return 0
 
     if args.command == "huetest":
         from huebpm.cli.huetest import run_huetest
