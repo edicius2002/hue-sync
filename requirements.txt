@@ -6,6 +6,7 @@ PyYAML>=6.0
 # Setup y lectura de configuracion del bridge (CLIP v2).
 # El loop principal no pasa por REST: va por DTLS.
 requests>=2.31
+winsdk==1.0.0b10; sys_platform == "win32" and python_version < "3.13"
 
 # Fase 2 - streaming Entertainment.
 # Backend DTLS-PSK en Python puro. Es el que funciona: reenvia el ClientHello

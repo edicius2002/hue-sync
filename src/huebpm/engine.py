@@ -151,6 +151,7 @@ class AnalysisEngine:
         self._last_estimate_t = 0.0
         self._frames_analyzed = 0
         self._last_onset_time = -1e9
+        self._last_audio_onset = -1e9
         self._last_onset_strength = 0.0
         self._onset_rate = 0.0
         self._beat_strength = 0.0
@@ -242,6 +243,7 @@ class AnalysisEngine:
                 tonality=self.chroma.tonality,
                 sustain=sustain,
                 last_onset_time=self._last_onset_time,
+                last_audio_onset=self._last_audio_onset,
                 last_onset_strength=self._last_onset_strength,
                 sub_bass=sub_bass,
                 beat_strength=self._beat_strength,
@@ -270,6 +272,7 @@ class AnalysisEngine:
             if onset is None:
                 continue
             wall = self.mapper.to_wall(onset.t)
+            self._last_audio_onset = wall
             if self.clock.locked:
                 fase = self.clock.phase(wall)
                 distancia = min(fase, 1.0 - fase)

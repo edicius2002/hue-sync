@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import sys
 import time
+from dataclasses import replace
 from math import isfinite
 from numbers import Real
 
 from ..audio.capture import LoopbackCapture, resolve_device
+from ..beat_maps import LiveBeatMaps
 from ..config import Config, load_hue_credentials
 from ..effects.base import (
     Channels,
@@ -45,6 +47,7 @@ def run_sync(
     mode: str | None = None,
     area_id: str | None = None,
     dry_run: bool = False,
+    beat_maps: bool = False,
 ) -> int:
     try:
         effect = get_effect(mode or cfg.effects.mode)
@@ -132,10 +135,14 @@ def run_sync(
     next_status = 0.0
     previous_colors: dict[int, Color] = {}
     peak_references: dict[int, float] = {}
+    maps = LiveBeatMaps() if beat_maps else None
+    last_source = None
 
     capture.start()
     analyzer.start()
     try:
+        if maps:
+            maps.start()
         with TimerResolution(1):
             while True:
                 now = limiter.tick()
@@ -147,6 +154,12 @@ def run_sync(
                 # esto, no en el que se calcula.
                 lookahead = now + comp
                 ctx = _context(engine, state, lookahead, channel_count, cfg, now_real=now)
+                if maps:
+                    mapped = maps.select(engine, state, now, lookahead)
+                    if mapped:
+                        # Los índices del compás local pertenecen a otra rejilla.
+                        ctx = replace(ctx, clock=mapped, bar_locked=False, beat_in_bar=0,
+                                      bar_phase=0.0, phrase_phase=0.0)
                 active = idle_effect if state.silent else composition
                 channels = active.render(ctx)
                 channels, peak_references = _output_pipeline(
@@ -162,14 +175,18 @@ def run_sync(
                         failed += 1
                     session.keepalive()
 
-                if now >= next_status:
-                    next_status = now + 0.1
+                source = maps.status if maps else "LOCAL"
+                if now >= next_status or source != last_source:
+                    next_status = now + (0.1 if sys.stdout.isatty() else 15.0)
+                    last_source = source
                     _status(state, engine, channels, sent, failed, limiter,
-                            active.name, lookahead)
+                            active.name, lookahead, source)
     except KeyboardInterrupt:
         pass
     finally:
         print()
+        if maps:
+            maps.stop()
         analyzer.stop()
         capture.stop()
         if session is not None:
@@ -307,7 +324,7 @@ def _context(engine, state, now, channel_count, cfg, now_real=None) -> RenderCon
     )
 
 
-def _status(state, engine, channels, sent, failed, limiter, mode, now) -> None:  # noqa: ANN001
+def _status(state, engine, channels, sent, failed, limiter, mode, now, source="LOCAL") -> None:  # noqa: ANN001
     bpm = f"{state.bpm:6.1f}" if state.bpm else "  --  "
     r, g, b = next(iter(channels.values()))
     niveles = "".join(
@@ -328,10 +345,11 @@ def _status(state, engine, channels, sent, failed, limiter, mode, now) -> None: 
     else:
         compas = "-"
 
-    sys.stdout.write(
-        f"\r{mode:<10} BPM {bpm} conf {state.confidence:4.2f} {estado:<9} "
+    line = (
+        f"{mode:<10} [{source}] BPM local {bpm} conf {state.confidence:4.2f} {estado:<9} "
         f"compas {compas:<5} bconf {engine.bars.confidence:4.2f}  "
         f"g/m/a {niveles}  rgb {r:.2f},{g:.2f},{b:.2f}  "
         f"env {sent} err {failed} jit {limiter.jitter.mean_ms:.2f}ms   "
     )
+    sys.stdout.write("\r" + line if sys.stdout.isatty() else line + "\n")
     sys.stdout.flush()

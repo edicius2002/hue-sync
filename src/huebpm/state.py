@@ -117,6 +117,8 @@ class AudioState:
     silent: bool = True
     frames_analyzed: int = 0
     dropped_samples: int = 0
+    last_audio_onset: float = -1e9
+    """Último ataque confirmado, incluidos los que coinciden con el pulso."""
 
 
 class StatePublisher:

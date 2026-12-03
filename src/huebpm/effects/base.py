@@ -16,12 +16,23 @@ import math
 from dataclasses import dataclass
 from typing import Protocol
 
-from ..analysis.beatclock import BeatClock
 from ..config import EffectsConfig
 from ..state import AudioState
 
 Color = tuple[float, float, float]
 Channels = dict[int, Color]
+
+
+class RenderClock(Protocol):
+    @property
+    def locked(self) -> bool: ...
+
+    @property
+    def period(self) -> float | None: ...
+
+    def phase(self, now: float) -> float: ...
+
+    def prediction_weight(self, now: float) -> float: ...
 
 
 @dataclass(frozen=True)
@@ -30,7 +41,7 @@ class RenderContext:
     """Tiempo de pared YA compensado por latencia: es el instante en que la luz
     va a mostrar esto, no aquel en que se calcula."""
     state: AudioState
-    clock: BeatClock
+    clock: RenderClock
     channel_count: int
     cfg: EffectsConfig
 
