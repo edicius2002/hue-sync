@@ -83,9 +83,6 @@ def run_sync(
     except ValueError as exc:
         print(exc)
         return 1
-    idle_effect = IdleEffect()
-    controls_shape_valid = _output_controls_valid(None, cfg.effects)
-
     if cfg.output.backend == "zha" and area_id:
         print("--area solo se aplica a Hue. Para ZHA usa output.lights.")
         return 1
@@ -95,40 +92,40 @@ def run_sync(
 
     device = resolve_device(cfg.audio.device_index, cfg.audio.device_name)
     try:
-        compensation_ms = cfg.render.compensation_for(device.name)
+        cfg.render.compensation_for(device.name)
     except ValueError as exc:
         print(exc)
         return 1
-    comp = compensation_ms / 1000.0
     capture = LoopbackCapture(
         device=device,
         blocksize=cfg.audio.blocksize,
         buffer_seconds=cfg.audio.buffer_seconds,
     )
-    engine = AnalysisEngine(device.samplerate, cfg.analysis)
-    analyzer = LiveAnalyzer(capture, engine)
+    try:
+        session, channel_count = open_output(cfg, area_id, dry_run)
+    except (ZhaError, ValueError, FileNotFoundError, BridgeError, StreamError) as exc:
+        print(exc)
+        return 1
+    maps = LiveBeatMaps() if beat_maps else None
+    return render(cfg, duration, mode, dry_run, effect, device, capture, session, channel_count, maps)
 
+
+def open_output(cfg, area_id, dry_run):
     session = None
     channel_count = (len(cfg.output.lights) or 1) if cfg.output.backend == "zha" else 1
     if not dry_run and cfg.output.backend == "zha":
         session = ZhaSession(cfg.output)
         try:
             session.start()
-        except (ZhaError, ValueError) as exc:
+        except (ZhaError, ValueError):
             session.stop()
-            print(exc)
-            return 1
+            raise
         print(f"Salida ZHA: {', '.join(session.entities)} (hasta {cfg.output.max_fps:g} Hz)")
     elif not dry_run:
-        try:
-            creds = load_hue_credentials()
-        except (FileNotFoundError, ValueError) as exc:
-            print(exc)
-            return 1
+        creds = load_hue_credentials()
         area = area_id or creds.entertainment_area_id
         if not area:
-            print("Falta entertainment_area_id en hue_config.json (o usa --area).")
-            return 1
+            raise ValueError("Falta entertainment_area_id en hue_config.json (o usa --area).")
         session = EntertainmentSession(
             creds.bridge_ip, creds.username, creds.clientkey, area
         )
@@ -137,8 +134,19 @@ def run_sync(
         except (BridgeError, StreamError) as exc:
             print(f"\n{exc}\n")
             print("Cierra Hue Sync si esta abierto: compite por la misma area.")
-            return 1
+            raise
         channel_count = session.channel_count or 1
+
+    return session, channel_count
+
+
+def render(cfg, duration, mode, dry_run, effect, device, capture, session, channel_count, maps):
+    idle_effect = IdleEffect()
+    controls_shape_valid = _output_controls_valid(None, cfg.effects)
+    compensation_ms = cfg.render.compensation_for(device.name)
+    comp = compensation_ms / 1000.0
+    engine = AnalysisEngine(device.samplerate, cfg.analysis)
+    analyzer = LiveAnalyzer(capture, engine)
 
     channel_modes = (mode,) * channel_count if mode else cfg.effects.channel_modes
     composition = CompositionEffect(effect, channel_modes)
@@ -190,7 +198,6 @@ def run_sync(
     peak_references: dict[int, float] = {}
     sent_peaks: dict[int, float] = {}
     last_onset_count = full_onsets = anticipated_onsets = 0
-    maps = LiveBeatMaps() if beat_maps else None
     last_source = None
     sent_beats = deque(maxlen=32)
     generation = None
@@ -292,7 +299,7 @@ def run_sync(
                     next_status = now + (0.1 if sys.stdout.isatty() else 15.0)
                     last_source = source
                     details = f"{source} | {diagnostics}" if diagnostics else source
-                    lost = session.failed_frames if isinstance(session, ZhaSession) else 0
+                    lost = getattr(session, "failed_frames", 0)
                     _status(state, engine, channels, sent - lost, failed + lost, limiter,
                             active.name, lookahead, details, sent_peaks,
                             (anticipated_onsets, full_onsets, last_onset_count) if session and combo_channels
@@ -321,7 +328,10 @@ def run_sync(
             print("Sesion de streaming cerrada.")
 
     if session is not None:
-            lost = session.failed_frames if isinstance(session, ZhaSession) else 0
+        lost = getattr(session, "failed_frames", 0)
+        if dry_run:
+            print(f"Cuadros calculados: {sent}. Salida a luces desactivada.")
+        else:
             print(f"Paquetes: {sent - lost} enviados, {failed + lost} fallidos")
     print(f"Jitter del loop: media {limiter.jitter.mean_ms:.2f} ms, "
           f"max {limiter.jitter.max_ms:.2f} ms")

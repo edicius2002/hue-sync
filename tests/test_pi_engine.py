@@ -1,0 +1,52 @@
+import base64
+import io
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from huebpm.audio.ringbuffer import RingBuffer
+from huebpm.media import Playback, Track
+from huebpm.pi_engine import FrameOutput, read_message, write_message
+from huebpm.pi_relay import AudioGap, AudioRelay, PlaybackRelay
+
+
+def test_frame_carries_pcm_playback_and_real_delivery_result(monkeypatch):
+    monkeypatch.setattr("time.perf_counter", lambda: 3.0)
+    reader, writer = io.BytesIO(), io.BytesIO()
+    pc, pi = RingBuffer(40), RingBuffer(40)
+    audio = AudioRelay(pc, 48000)
+    pc.write(np.array([0.25, -0.5], dtype=np.float32))
+    media = PlaybackRelay()
+    track = Track("Björk", "Pista", 240)
+    media.publish(Playback(track, "player", 20, 2.8, 1.0))
+    write_message(
+        reader, {"pcm": audio.packet(), "delivered": None, "failed": 2, **media.changes()}
+    )
+    reader.seek(0)
+    received = []
+    output = FrameOutput(
+        reader, writer, SimpleNamespace(buffer=pi), SimpleNamespace(publish=received.append)
+    )
+    monkeypatch.setattr("time.perf_counter", lambda: 900.0)
+    assert output.send({0: (1, 0, 0)}, rhythmic_channels=(0,)) is None
+    assert output.failed_frames == 2
+    assert received[0].at(900) == pytest.approx(20.2)
+    assert received[0].track == track
+    np.testing.assert_array_equal(pi.read_since(0, 10)[0], [0.25, -0.5])
+    writer.seek(0)
+    assert read_message(writer)["options"] == {"rhythmic_channels": [0]}
+    assert media.changes() == {}
+    media.publish(None)
+    assert media.changes() == {"playback": None}
+
+
+def test_paused_audio_feeds_silence_and_a_backlog_requests_resync(monkeypatch):
+    monkeypatch.setattr("time.perf_counter", lambda: 100.0)
+    pc = RingBuffer(1000)
+    audio = AudioRelay(pc, 1000)
+    monkeypatch.setattr("time.perf_counter", lambda: 100.15)
+    assert base64.b64decode(audio.packet()) == bytes(4 * 150)
+    pc.write(np.ones(251, dtype=np.float32))
+    with pytest.raises(AudioGap):
+        audio.packet()

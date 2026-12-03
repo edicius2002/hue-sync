@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import math
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -59,3 +63,32 @@ async def read_playback(manager) -> Playback | None:
         time.perf_counter(),
         speed,
     )
+
+
+def poll_playback(stop_event, publish):
+    try:
+        from winsdk.windows.media.control import (
+            GlobalSystemMediaTransportControlsSessionManager,
+        )
+    except ImportError:
+        log.warning("Sin lector multimedia de Windows. Se mantiene el audio local.")
+        return
+
+    async def poll():
+        manager = None
+        while not stop_event.is_set():
+            try:
+                if manager is None:
+                    manager = (
+                        await GlobalSystemMediaTransportControlsSessionManager.request_async()
+                    )
+                publish(await read_playback(manager))
+            except Exception:
+                # La sesión puede desaparecer mientras WinRT entrega los metadatos.
+                publish(None)
+                manager = None
+                log.debug("Sesión multimedia no disponible", exc_info=True)
+                await asyncio.sleep(0.75)
+            await asyncio.sleep(0.20)
+
+    asyncio.run(poll())

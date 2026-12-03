@@ -1,7 +1,7 @@
 # Hue BPM Sync
 
-Sincronizador de focos Philips Hue con el audio de Windows. Detecta el tempo,
-predice el próximo pulso y calcula el color de cada canal. Admite Hue
+Sincronizador de luces con el audio de Windows. El motor en la Raspberry Pi
+detecta el tempo, predice el próximo pulso y calcula el color de cada canal. Admite Hue
 Entertainment y focos emparejados al SONOFF mediante Home Assistant y ZHA.
 
 ## Salida por el SONOFF de esta PC
@@ -33,25 +33,30 @@ brillo en Home Assistant. [Mediciones de los dos focos](docs/mediciones-destello
 Los focos conservan el último color al salir. Para utilizar el
 Bridge con focos que sigan emparejados allí, selecciona `output.backend: hue`.
 
-## Catálogo de BPM en la Raspberry Pi
+## Motor y catálogo en la Raspberry Pi
 
-Al cambiar de canción, Hue Sync envía el artista, título, álbum y duración
-por SSH a la Pi. La Pi busca esa edición en
+Al abrir `sincronizar.bat`, Windows inicia el motor en la Pi por SSH.
+Windows envía el audio mono del JBL y la posición del reproductor por esa
+conexión. La Pi analiza el audio, calcula ambos canales y devuelve los
+colores a Windows, que los entrega a Home Assistant. Las credenciales y
+el coordinador SONOFF siguen en el equipo donde está Home Assistant.
+Ctrl+C cierra la sesión y el proceso remoto.
+
+Al cambiar de canción, la Pi busca esa edición por artista, título, álbum y duración en
 `~/.local/share/hue-sync/beats/catalogo.sqlite3`, recupera los mapas anteriores
-en JSON y consulta a los proveedores cuando necesita datos nuevos. Windows
-conserva la respuesta en memoria durante la sesión. El BPM orienta el detector
+en JSON y consulta a los proveedores cuando necesita datos nuevos. El BPM orienta el detector
 de tempo. Si la edición tiene marcas de pulso, el motor las contrasta con los
 ataques del audio antes de usarlas para los destellos.
 
 El alias SSH predeterminado es `bodas`. Para usar otra Pi, configura
 `HUE_SYNC_PI_HOST` con su alias. La conexión requiere una clave SSH autorizada
 y una clave del servidor ya verificada. La Pi necesita Python 3.11 o superior
-y el paquete `requests`. Para instalar o actualizar el lector desde este
-repositorio, ejecuta `python deploy/install_pi_catalog.py`.
+con `numpy`, `PyYAML` y `requests`. Para instalar o actualizar el motor desde
+este repositorio, ejecuta `python deploy/install_pi_catalog.py --engine`.
 
-Si la Pi está desconectada, Hue Sync continúa con el detector de audio
-y reintenta consultar el catálogo. Las letras y ajustes de Lyrica se guardan
-en su propia biblioteca de la Pi.
+La sesión requiere conexión con la Pi. Puedes probar la captura, el análisis
+y el render con `run.py sync --dry-run --duration 20`. Las letras y ajustes
+de Lyrica se guardan en su propia biblioteca de la Pi.
 
 ## Estado
 

@@ -7,6 +7,7 @@ de analisis aqui dentro, o PortAudio empieza a soltar bloques.
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 
 import numpy as np
@@ -14,9 +15,9 @@ import numpy as np
 try:
     import pyaudiowpatch as pyaudio
 except ImportError as exc:  # pragma: no cover
-    raise ImportError(
-        "Falta PyAudioWPatch. Instala con: pip install PyAudioWPatch"
-    ) from exc
+    if sys.platform == "win32":
+        raise ImportError("Falta PyAudioWPatch. Instala con: pip install PyAudioWPatch") from exc
+    pyaudio = None
 
 from .ringbuffer import RingBuffer
 
