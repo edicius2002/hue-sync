@@ -94,8 +94,15 @@ class ComboEffect:
     name = "combo"
 
     def render(self, ctx: RenderContext) -> Channels:
-        brillo = min(1.0, beat_envelope(ctx) + onset_accent(ctx))
+        envelope = beat_envelope(ctx, frame_peak=ctx.cfg.combo_full_peak)
+        brillo = min(1.0, envelope + onset_accent(ctx))
         color = apply_onset_flash(ctx, spectrum_color(ctx))
+        peak = max(color)
+        if ctx.cfg.combo_full_peak and peak > 0 and envelope > ctx.cfg.beat_floor:
+            # Recupera el brillo perdido al mezclar bandas en proporción al pulso.
+            strength = (envelope - ctx.cfg.beat_floor) / (1.0 - ctx.cfg.beat_floor)
+            target = brillo * (peak + (1.0 - peak) * strength)
+            return fill(tuple(value / peak * target for value in color), ctx.channel_count)
         return fill(scale(color, brillo), ctx.channel_count)
 
 

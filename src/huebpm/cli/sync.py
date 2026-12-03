@@ -135,6 +135,7 @@ def run_sync(
     next_status = 0.0
     previous_colors: dict[int, Color] = {}
     peak_references: dict[int, float] = {}
+    sent_peaks: dict[int, float] = {}
     maps = LiveBeatMaps() if beat_maps else None
     last_source = None
 
@@ -171,6 +172,8 @@ def run_sync(
                 if session is not None:
                     if session.send(channels):
                         sent += 1
+                        for channel, rgb in channels.items():
+                            sent_peaks[channel] = max(sent_peaks.get(channel, 0.0), max(rgb))
                     else:
                         failed += 1
                     session.keepalive()
@@ -180,7 +183,8 @@ def run_sync(
                     next_status = now + (0.1 if sys.stdout.isatty() else 15.0)
                     last_source = source
                     _status(state, engine, channels, sent, failed, limiter,
-                            active.name, lookahead, source)
+                            active.name, lookahead, source, sent_peaks)
+                    sent_peaks.clear()
     except KeyboardInterrupt:
         pass
     finally:
@@ -324,7 +328,8 @@ def _context(engine, state, now, channel_count, cfg, now_real=None) -> RenderCon
     )
 
 
-def _status(state, engine, channels, sent, failed, limiter, mode, now, source="LOCAL") -> None:  # noqa: ANN001
+def _status(state, engine, channels, sent, failed, limiter, mode, now,
+            source="LOCAL", sent_peaks=None) -> None:  # noqa: ANN001
     bpm = f"{state.bpm:6.1f}" if state.bpm else "  --  "
     r, g, b = next(iter(channels.values()))
     niveles = "".join(
@@ -351,5 +356,9 @@ def _status(state, engine, channels, sent, failed, limiter, mode, now, source="L
         f"g/m/a {niveles}  rgb {r:.2f},{g:.2f},{b:.2f}  "
         f"env {sent} err {failed} jit {limiter.jitter.mean_ms:.2f}ms   "
     )
+    if sent_peaks:
+        line += "pico RGB " + " ".join(
+            f"ch{channel}={int(255 * peak)}/255" for channel, peak in sorted(sent_peaks.items())
+        )
     sys.stdout.write("\r" + line if sys.stdout.isatty() else line + "\n")
     sys.stdout.flush()

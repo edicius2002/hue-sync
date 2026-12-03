@@ -52,6 +52,24 @@ def test_envolvente_maxima_en_el_golpe():
     assert beat_envelope(make_ctx(0.0)) == pytest.approx(1.0)
 
 
+@pytest.mark.parametrize("phase", [0.015, 0.985])
+def test_combo_manda_el_color_al_maximo_en_el_frame_del_golpe(phase):
+    ctx = make_ctx(phase, bands=(0.7, 0.7, 0.7), cfg=EffectsConfig(combo_full_peak=True))
+    color = spectrum_color(ctx)
+    assert 0 < max(color) < 1
+    channels = get_effect("combo").render(replace(ctx, channel_count=2))
+    for rgb in channels.values():
+        assert max(rgb) == 1
+        assert rgb == pytest.approx(tuple(value / max(color) for value in color))
+
+
+def test_combo_conserva_el_brillo_de_reposo_si_caduca_el_reloj():
+    ctx = make_ctx(0, cfg=EffectsConfig(combo_full_peak=True))
+    ctx = replace(ctx, now=ANCHOR + 5)
+    original = replace(ctx, cfg=EffectsConfig(combo_full_peak=False))
+    assert get_effect("combo").render(ctx) == get_effect("combo").render(original)
+
+
 def test_el_render_deja_de_pulsar_si_se_detienen_los_callbacks():
     ctx = make_ctx(0)
     # La fase visible es la misma. Solo envejece la ultima evidencia.

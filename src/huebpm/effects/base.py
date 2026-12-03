@@ -72,7 +72,7 @@ class Effect(Protocol):
     def render(self, ctx: RenderContext) -> Channels: ...
 
 
-def beat_envelope(ctx: RenderContext) -> float:
+def beat_envelope(ctx: RenderContext, *, frame_peak: bool = False) -> float:
     """Brillo 0..1 en funcion de la posicion dentro del beat.
 
     Sube durante la fraccion `beat_attack` ANTERIOR al golpe y decae despues.
@@ -84,6 +84,10 @@ def beat_envelope(ctx: RenderContext) -> float:
         return cfg.beat_floor
 
     phase = ctx.clock.phase(ctx.now)  # 0.0 justo en el golpe
+    # El fotograma más cercano representa el golpe aunque caiga entre dos envíos.
+    if (frame_peak and ctx.clock.period and ctx.render_fps > 0
+            and min(phase, 1.0 - phase) * ctx.clock.period <= 0.5 / ctx.render_fps):
+        phase = 0.0
     attack = max(1e-3, cfg.beat_attack)
 
     if phase > 1.0 - attack:

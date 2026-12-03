@@ -257,6 +257,8 @@ class EffectsConfig:
     """Constante de caida tras el golpe, en unidades de 1/beat."""
     beat_floor: float = 0.12
     """Brillo entre golpes. A cero la luz parpadea de forma agresiva."""
+    combo_full_peak: bool = False
+    """Recupera el brillo de la mezcla espectral durante el pulso de combo."""
 
     bass_color: tuple[float, float, float] = (1.0, 0.12, 0.0)
     mid_color: tuple[float, float, float] = (0.1, 1.0, 0.25)
