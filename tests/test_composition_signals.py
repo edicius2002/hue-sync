@@ -94,6 +94,43 @@ def test_la_fuerza_cierra_el_beat_y_olvida_la_rejilla_anterior():
     assert engine._beat_strength == 0.0
 
 
+@pytest.mark.parametrize("adelanto", [-0.035, 0.035])
+def test_acento_antes_o_despues_del_pulso_pertenece_al_mismo_tiempo(adelanto):
+    engine = _engine_con_reloj()
+    for beat in range(1, 42):
+        t = beat * 0.5
+        engine._accumulate_beat_energy([
+            _frame(t - 0.10, 0), _frame(t + adelanto, 5 if beat % 4 == 2 else 1),
+            _frame(t + 0.10, 0),
+        ])
+    assert engine.bars.locked
+    assert engine.bars.offset == 2
+
+
+def test_un_contratiempo_mas_fuerte_no_desplaza_el_compas():
+    engine = _engine_con_reloj()
+    for beat in range(40):
+        t = beat * 0.5
+        engine._accumulate_beat_energy([
+            _frame(t, 4 if beat % 4 == 0 else 1),
+            _frame(t + 0.20, 12 if beat % 4 == 2 else 0),
+        ])
+    assert engine.bars.locked
+    assert engine.bars.offset == 0
+
+
+def test_el_bajo_sostenido_no_oculta_el_ataque_del_uno():
+    engine = _engine_con_reloj()
+    for beat in range(40):
+        t = beat * 0.5
+        engine._accumulate_beat_energy([
+            _frame(t - 0.18, 20), _frame(t, 24 if beat % 4 == 3 else 21),
+            _frame(t + 0.12, 20),
+        ])
+    assert engine.bars.locked
+    assert engine.bars.offset == 3
+
+
 def test_la_fuerza_conserva_el_contraste_de_los_beats_fuertes():
     """Ocho segundos debiles siguen comparandose contra el estribillo previo.
 

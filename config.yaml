@@ -111,8 +111,7 @@ analysis:
   spectrum_step_margin: 0.002  # a 0.004 ya hay temas que pierden un color
   spectrum_step_dwell: 0.5     # permanencia minima; fija el techo en 2 camb/s
 
-  # Seguimiento del compas. La energia de graves de cada beat se acumula en un
-  # histograma modulo beats_per_bar; el maximo es el "1".
+  # El ataque de graves próximo a cada pulso se compara por compases completos.
   beats_per_bar: 4
   beats_per_phrase: 16
   downbeat_decay: 0.97        # bajo = se readapta rapido pero mas inestable
@@ -123,7 +122,7 @@ analysis:
   # -> 0.
   downbeat_min_confidence: 0.14     # engancha
   downbeat_unlock_confidence: 0.07  # suelta
-  downbeat_offset_hold: 8           # compases antes de mover el "1"
+  downbeat_offset_hold: 8           # pulsos de evidencia, evaluados al completar cada compás
 
 effects:
   mode: combo              # combo | harmony | spectrum | sustain | wash | idle

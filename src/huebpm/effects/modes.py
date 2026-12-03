@@ -93,7 +93,11 @@ def combo_predicted_beat(ctx: RenderContext) -> float | None:
     if not period or ctx.clock.prediction_weight(now) <= 0:
         return None
     phase = ctx.clock.phase(ctx.now)
-    if phase * period < 0.060:
+    hold = 0.060
+    if ctx.bar_locked and ctx.beat_in_bar == 0:
+        # Sostener el "1" conserva el máximo de los demás pulsos y ataques.
+        hold += ctx.cfg.downbeat_accent * min(0.120, period / 2)
+    if phase * period < hold:
         return ctx.now - phase * period
     until_next = (1.0 - phase) * period
     if until_next <= 0.5 / ctx.render_fps:

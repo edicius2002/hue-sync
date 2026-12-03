@@ -135,12 +135,12 @@ def run_analyze(
     print(f"\nCompas: confianza {bars.confidence:.3f} "
           f"(umbral {bars.min_confidence:.2f}) -> "
           f"{'ENGANCHADO en el tiempo ' + str(bars.offset) if bars.locked else 'sin enganche'}"
-          f"{'  [AMBIGUO: el 1 y el 3 empatan, puede ir medio compas desplazado]' if bars.locked and bars.ambiguous else ''}")
+          f"{'  [AMBIGUO: hay varios tiempos fuertes]' if bars.ambiguous and bars.confidence >= bars.min_confidence else ''}")
     total = bars.scores.sum()
     if total > 0:
         reparto = bars.scores / total
         for i, peso in enumerate(reparto):
-            marca = " <- el '1'" if i == bars.offset else ""
+            marca = " <- el '1'" if bars.locked and i == bars.offset else ""
             print(f"  tiempo {i}: {peso:5.1%}  {'#' * int(peso * 60)}{marca}")
         print("  (un reparto plano de 25% significa que no hay metrica detectable)")
 

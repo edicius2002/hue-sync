@@ -207,9 +207,7 @@ class AnalysisConfig:
     confianza oscila entre 0.03 y 0.27 sobre el mismo tema, asi que con un
     solo umbral la feature entra y sale cada pocos segundos."""
     downbeat_offset_hold: int = 8
-    """Compases que otra posicion tiene que ganar de forma sostenida antes de
-    mover el "1". Un downbeat estable pero desplazado es util; uno correcto a
-    ratos, no."""
+    """Pulsos de evidencia para confirmar el primer tiempo, contados por compases completos."""
 
 
 @dataclass

@@ -410,10 +410,10 @@ def _status(state, engine, channels, sent, failed, limiter, mode, now,
     # o en 0.28 (rozando el umbral y solo hay que bajarlo un poco).
     indice = engine.clock.beat_index(now)
     if engine.bars.locked and indice is not None:
-        # El '?' avisa de que el 1 y el 3 empatan: la rejilla es correcta pero
-        # el compas puede estar desplazado medio compas.
-        duda = "?" if engine.bars.ambiguous else " "
-        compas = f"{engine.bars.beat_in_bar(indice) + 1}/{engine.bars.beats_per_bar}{duda}"
+        compas = f"{engine.bars.beat_in_bar(indice) + 1}/{engine.bars.beats_per_bar}"
+    elif (indice is not None and engine.bars.confidence >= engine.bars.min_confidence
+          and engine.bars.ambiguous):
+        compas = "?"
     else:
         compas = "-"
 

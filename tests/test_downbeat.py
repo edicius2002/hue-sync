@@ -47,7 +47,7 @@ def test_dos_tiempos_fuertes_iguales_son_ambiguos():
     bars = BarTracker()
     for i in range(60):
         bars.push_beat(i, 5.0 if i % 2 == 0 else 1.0)
-    assert bars.locked, "la estructura de 2 tiempos es real"
+    assert not bars.locked, "dos candidatos iguales no identifican el primer tiempo"
     assert bars.ambiguous
 
 
@@ -64,6 +64,17 @@ def test_encuentra_el_tiempo_acentuado():
     for i in range(40):
         bars.push_beat(i, 5.0 if i % 4 == 2 else 1.0)
     assert bars.offset == 2
+    assert bars.locked
+
+
+@pytest.mark.parametrize("slot", range(4))
+def test_solo_publica_uno_despues_de_confirmar_su_posicion(slot):
+    bars = BarTracker()
+    for i in range(40):
+        bars.push_beat(i, 5.0 if i % 4 == slot else 1.0)
+        if bars.locked:
+            assert i >= 7
+            assert bars.offset == slot
     assert bars.locked
 
 
@@ -192,7 +203,7 @@ def test_sin_acento_detecta_la_rejilla_pero_se_declara_ambiguo():
     "1", y eso es justo lo que reporta `ambiguous`."""
     engine, _ = analizar(128.0, 30.0, acento=1.0)
     assert engine.clock.locked
-    assert engine.bars.locked, "la rejilla si esta ahi"
+    assert not engine.bars.locked, "la rejilla de dos tiempos no identifica el uno"
     assert engine.bars.ambiguous, "pero el 1 y el 3 empatan"
 
 

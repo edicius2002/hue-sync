@@ -159,6 +159,9 @@ class AnalysisEngine:
         self._beat_strength = 0.0
         self._current_beat: int | None = None
         self._beat_energy = 0.0
+        self._bar_beat: int | None = None
+        self._bar_energy = 0.0
+        self._bar_floor: float | None = None
         self._beat_energy_history: deque[tuple[float, float]] = deque()
         self._clock_generation = self.clock.generation
         self._silence_since: float | None = None
@@ -289,6 +292,19 @@ class AnalysisEngine:
             self._onset_rate = self.onset_rates.push(onset.t)
         self._onset_rate = self.onset_rates.advance(frames[-1].t)
 
+    def _observe_bar(self, index: int, delta: float, low: float, margin: float) -> None:
+        """Mide el ataque de graves sobre el nivel anterior al pulso más próximo."""
+        if index != self._bar_beat:
+            if self._bar_beat is not None:
+                self.bars.push_beat(self._bar_beat, self._bar_energy)
+            self._bar_beat = index
+            self._bar_energy = 0.0
+            self._bar_floor = None
+        if delta < -margin:
+            self._bar_floor = low if self._bar_floor is None else min(self._bar_floor, low)
+        elif delta <= margin:
+            self._bar_energy = max(self._bar_energy, low - (self._bar_floor or 0.0))
+
     def _accumulate_beat_energy(self, frames) -> None:  # noqa: ANN001
         """Mide la fuerza del golpe de graves de cada beat para el BarTracker.
 
@@ -330,20 +346,29 @@ class AnalysisEngine:
             self._clock_generation = self.clock.generation
             self._current_beat = None
             self._beat_energy = 0.0
+            self._bar_beat = None
             self._beat_strength = 0.0
             self._beat_energy_history.clear()
 
-        if not self.clock.locked:
+        period = self.clock.period
+        if period is None:
             return
 
+        margin = self.cfg.onset_offbeat_margin * period
         for f in frames:
-            index = self.clock.beat_index(self.mapper.to_wall(f.t))
+            wall = self.mapper.to_wall(f.t)
+            low = float(f.bands[0])
+            index = self.clock.beat_index(wall)
             if index is None:
                 continue
+            delta = wall - self.clock.beat_time(index)
+            if delta >= period / 2:
+                self._observe_bar(index + 1, delta - period, low, margin)
+            else:
+                self._observe_bar(index, delta, low, margin)
             if self._current_beat is None:
                 self._current_beat = index
             elif index != self._current_beat:
-                self.bars.push_beat(self._current_beat, self._beat_energy)
                 beat_t = self.clock.beat_time(self._current_beat)
                 if beat_t is None:
                     beat_t = self.mapper.to_wall(f.t)
@@ -357,7 +382,7 @@ class AnalysisEngine:
                 self._beat_strength = float(np.clip(self._beat_energy / max(reference, 1e-9), 0.0, 1.0))
                 self._current_beat = index
                 self._beat_energy = 0.0
-            self._beat_energy = max(self._beat_energy, float(f.bands[0]))
+            self._beat_energy = max(self._beat_energy, low)
 
     @property
     def state(self) -> AudioState:

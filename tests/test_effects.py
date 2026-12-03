@@ -86,6 +86,16 @@ def test_combo_con_mapa_verificado_marca_tambien_los_beats_sin_ataque():
         assert max(get_effect("combo").render(replace(mapped, now=(start + end) / 2))[0]) < 1
 
 
+def test_combo_prolonga_solo_el_pico_del_uno_confirmado():
+    ctx = make_ctx(0.16, cfg=EffectsConfig(combo_full_peak=True, downbeat_accent=0.35))
+    ctx = replace(ctx, bar_locked=True, beat_in_bar=0)
+    combo = get_effect("combo")
+    assert max(combo.render(ctx)[0]) == 1
+    assert max(combo.render(replace(ctx, beat_in_bar=2))[0]) < 1
+    assert max(combo.render(replace(ctx, bar_locked=False))[0]) < 1
+    assert max(combo.render(replace(ctx, cfg=replace(ctx.cfg, downbeat_accent=0)))[0]) < 1
+
+
 @pytest.mark.parametrize("locked", [True, False])
 def test_combo_destella_con_cada_ataque_confirmado_a_contratiempo(locked):
     ctx = make_ctx(0.5, locked=locked, cfg=EffectsConfig(combo_full_peak=True))
