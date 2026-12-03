@@ -1,4 +1,7 @@
-from dataclasses import replace
+import hashlib
+import json
+import os
+from dataclasses import asdict, replace
 from types import SimpleNamespace
 
 import pytest
@@ -173,3 +176,89 @@ def test_isrc_identificado_y_musicbrainz_caido(tmp_path, monkeypatch, tempos, ex
 
     monkeypatch.setattr(catalog, "_get", get)
     assert catalog.resolve(TRACK) == BeatData(bpm=expected)
+
+
+@pytest.mark.parametrize("data", [BeatData(bpm=93.5), GRID, replace(GRID, bpm=120)])
+def test_edicion_reconocida_sobrevive_reinicio_sin_red(tmp_path, monkeypatch, data):
+    first = BeatCatalog(tmp_path)
+    monkeypatch.setattr(first, "_lookup", lambda track: data)
+    assert first.resolve(TRACK) == data
+    second = BeatCatalog(tmp_path)
+    monkeypatch.setattr(second, "_lookup", lambda track: pytest.fail("volvió a consultar"))
+    assert second.resolve(replace(TRACK, title="  PIEZA  ")) == data
+    monkeypatch.setattr(second, "_lookup", lambda track: BeatData(bpm=82))
+    assert second.resolve(replace(TRACK, album="En vivo")).bpm == 82
+    assert second.resolve(replace(TRACK, duration=23)).bpm == 82
+    assert second.resolve(TRACK) == data
+
+
+def test_importa_mapa_anterior_aunque_pasaron_30_dias(tmp_path, monkeypatch):
+    key = hashlib.sha256(json.dumps(asdict(TRACK), sort_keys=True).encode()).hexdigest()
+    legacy = tmp_path / (key + ".json")
+    legacy.write_text(json.dumps(asdict(GRID)), encoding="utf8")
+    os.utime(legacy, (100000, 100000))
+    monkeypatch.setattr(BeatCatalog, "_lookup", lambda *a: pytest.fail("necesitó red"))
+    assert BeatCatalog(tmp_path).resolve(TRACK) == GRID
+    legacy.unlink()
+    assert BeatCatalog(tmp_path).resolve(TRACK) == GRID
+
+
+def test_consulta_vacia_se_recuerda_y_se_vuelve_a_intentar(tmp_path, monkeypatch):
+    calls = []
+    def lookup(self, track):
+        calls.append(track)
+        return BeatData() if len(calls) == 1 else BeatData(bpm=118)
+
+    monkeypatch.setattr(BeatCatalog, "_lookup", lookup)
+    monkeypatch.setattr("huebpm.beat_catalog.time.time", lambda: 100000)
+    assert BeatCatalog(tmp_path).resolve(TRACK) == BeatData()
+    assert BeatCatalog(tmp_path).resolve(TRACK) == BeatData()
+    monkeypatch.setattr("huebpm.beat_catalog.time.time", lambda: 100000 + 86401)
+    assert BeatCatalog(tmp_path).resolve(TRACK).bpm == 118
+
+
+def test_bpm_conocido_se_usa_desde_el_arranque_y_se_quita_al_cambiar():
+    service, eng = LiveBeatMaps(), engine()
+    eng.clock.bpm = None
+    service.result = TRACK, BeatData(bpm=93)
+    service.publish(Playback(TRACK, "player", 0, 0, speed=1.25))
+    assert service.select(eng, AudioState(), 0, .05) is None
+    assert eng.tempo.catalog_bpm == eng.tempo.prior_bpm == 116.25
+    assert frame(service, eng, .2, 0, 0, replace(TRACK, title="Otra")) is None
+    assert eng.tempo.catalog_bpm is None
+    assert eng.tempo.prior_bpm == 120
+
+
+@pytest.mark.parametrize("beats", [(), GRID.beats])
+def test_conserva_bpm_de_la_grabacion_de_acousticbrainz(tmp_path, monkeypatch, beats):
+    catalog = BeatCatalog(tmp_path)
+    monkeypatch.setattr(catalog, "_isrc", lambda *args: None)
+    recording = "398bf241-7d57-4993-860b-1f9ef496c97f"
+
+    def get(url, **params):
+        if "musicbrainz.org" in url:
+            return {"recordings": [{"id": recording, "title": TRACK.title, "length": 20000,
+                                    "artist-credit": [{"name": TRACK.artist}]}]}
+        assert "acousticbrainz.org" in url
+        return {"metadata": {"audio_properties": {"length": 20}},
+                "rhythm": {"bpm": 120.0, "beats_position": beats}}
+
+    monkeypatch.setattr(catalog, "_get", get)
+    assert catalog.resolve(TRACK) == BeatData(beats, 120.0, recording)
+    monkeypatch.setattr(BeatCatalog, "_lookup", lambda *a: pytest.fail("necesitó red"))
+    assert BeatCatalog(tmp_path).resolve(TRACK) == BeatData(beats, 120.0, recording)
+
+
+def test_un_fallo_parcial_no_se_registra_como_ausencia(tmp_path, monkeypatch):
+    catalog = BeatCatalog(tmp_path)
+    monkeypatch.setattr(catalog, "_isrc", lambda *a: "QMFME2364182")
+
+    def offline(url, **params):
+        if "musicbrainz.org" in url:
+            raise requests.ConnectionError("temporal")
+        return {"content": []}
+
+    monkeypatch.setattr(catalog, "_get", offline)
+    assert catalog.resolve(TRACK) == BeatData()
+    monkeypatch.setattr(BeatCatalog, "_lookup", lambda *a: BeatData(bpm=88))
+    assert BeatCatalog(tmp_path).resolve(TRACK).bpm == 88

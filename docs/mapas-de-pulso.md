@@ -10,11 +10,14 @@ En esta rama, `python run.py sync` arranca el detector habitual y lee en paralel
 | `LOCAL (fase ambigua)` | Los ataques a mitad de camino entre pulsos compiten con los que caen sobre el pulso. Sigue activo el reloj local. |
 | `LOCAL (sin ataques recientes)`, `LOCAL (silencio)` o `LOCAL (fin del mapa)` | Faltan golpes recientes, el audio está en reposo o se han agotado las marcas. |
 | `MAPA` | La posición publicada por Windows y las marcas verificadas gobiernan la envolvente predictiva. El color, los acentos reactivos y la detección de silencio siguen viniendo del audio. |
-| `LOCAL (sin mapa)` o `LOCAL (BPM orientativo …)` | La fase procede del audio. Un tempo de catálogo coherente con el detectado puede orientar al estimador. |
+| `LOCAL (BPM de catálogo …)` | Hue recuperó el tempo de esa edición y lo usa como referencia desde el inicio. El audio sitúa los golpes y confirma si la sección sigue ese tempo. |
+| `LOCAL (sin mapa)` | El detector sigue el audio de la reproducción. |
 
-Deezer y MusicBrainz reciben consultas de artista y título para identificar la grabación. AcousticBrainz proporciona posiciones de pulsos, y ReccoBeats puede aportar un BPM. Se guardan los mapas encontrados en `%LOCALAPPDATA%\hue-sync\beats` durante 30 días. Para probar el detector local sin búsquedas, arranca con `python run.py sync --local-only`. Usa una sola instancia de sync por área Entertainment.
+Deezer y MusicBrainz identifican la grabación. AcousticBrainz aporta marcas y, cuando está disponible, el BPM de esa grabación. ReccoBeats también puede aportar el BPM. Hue guarda los resultados en la tabla `canciones` de `%LOCALAPPDATA%\hue-sync\beats\catalogo.sqlite3`, por artista, título, álbum y duración. Los mapas JSON de versiones anteriores se importan al volver a reproducir la edición.
 
-Empieza por *Me Porto Bonito*, después prueba *HUMBLE.* y salta al segundo 60. Un salto o una pausa observados invalidan la fase y obligan a verificarla de nuevo. No hay cola de pulsos futuros. El render solo calcula el próximo fotograma. Con *MÓNACO* puedes probar el camino de BPM orientativo. Elegir otro vídeo, edición o mezcla puede dejar cualquiera de estas canciones en modo local.
+El BPM y el mapa guardados se reutilizan sin caducidad, incluso sin conexión. Una consulta completada sin metadatos puede repetirse después de 24 horas. Si el proveedor falla, la búsqueda puede reintentarse. La biblioteca conserva únicamente metadatos de catálogo. Cada reproducción usa la posición actual del reproductor y la fase del audio. Con `python run.py sync --local-only` solo se usa el detector local.
+
+Empieza por *Me Porto Bonito*, después prueba *HUMBLE.* y salta al segundo 60. Un salto o una pausa observados invalidan la fase y obligan a verificarla de nuevo. No hay cola de pulsos futuros. El render solo calcula el próximo fotograma. Con *MÓNACO* puedes probar el BPM de catálogo. Elegir otro vídeo, edición o mezcla puede dejar cualquiera de estas canciones en modo local.
 
 En consola, `pulsos 6/8, contratiempos 2, desfase +18 ms` significa que seis de las ocho marcas evaluadas coinciden con ataques. También coinciden dos marcas a contratiempo. El signo positivo indica que el ataque llegó después de la marca según la posición del reproductor. El primer enganche exige al menos cuatro coincidencias, un 60 % de las marcas y dos coincidencias más que el contratiempo. Una vez verificado, el mapa puede continuar con el 50 % si conserva esa ventaja y el desfase es estable.
 

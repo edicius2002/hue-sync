@@ -111,6 +111,23 @@ def test_el_periodo_y_el_bpm_son_coherentes():
     assert est.period == pytest.approx(60.0 / est.bpm)
 
 
+def test_tempo_del_catalogo_conserva_el_periodo_y_mide_la_fase():
+    tr = tracker()
+    tr.catalog_bpm = 93.5
+    alimentar_pulsos(tr, 93.5, 6)
+    est = tr.estimate()
+    assert est.bpm == pytest.approx(93.5, abs=1e-9)
+    phase = est.last_beat_time / (60 / 93.5)
+    assert abs(phase - round(phase)) * est.period < .012
+
+
+def test_bpm_incompatible_no_fuerza_el_pulso():
+    tr = tracker()
+    tr.catalog_bpm = 93.5
+    alimentar_pulsos(tr, 128, 6)
+    assert tr.estimate().bpm == pytest.approx(128, abs=1)
+
+
 def test_el_ultimo_beat_cae_dentro_de_la_ventana():
     tr = tracker()
     alimentar_pulsos(tr, 120.0, 7.0)
