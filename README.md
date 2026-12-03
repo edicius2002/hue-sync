@@ -1,11 +1,37 @@
 # Hue BPM Sync
 
-Sincronizador de luces Philips Hue con deteccion de BPM en tiempo real desde el
-audio de salida de Windows, por la Entertainment API (streaming DTLS, no la
-REST lenta).
+Sincronizador de focos Philips Hue con el audio de Windows. Detecta el tempo,
+predice el próximo pulso y calcula el color de cada canal. Admite Hue
+Entertainment y focos emparejados al SONOFF mediante Home Assistant y ZHA.
 
-Funciona de extremo a extremo: `run.py sync` captura el audio del sistema,
-detecta el tempo, predice el proximo beat y manda color a las luces a 50 Hz.
+## Salida por el SONOFF de esta PC
+
+`config.yaml` selecciona `output.backend: zha`. El canal 0 controla `moon`
+por su dirección Zigbee. El canal 1 controla `light.third_reality_inc_3rpl01084z`.
+Ambos siguen el mismo pulso en modo `combo`.
+ZHA mantiene el control del puerto USB en WSL.
+
+1. Ejecuta `.\.venv\Scripts\python.exe run.py zha-lights` para ver las luces
+   registradas. En el primer inicio, pega el token en la consola y pulsa Enter.
+   La entrada está oculta. Tras validarlo, la aplicación lo guarda en el
+   Administrador de credenciales de Windows para esta instancia de Home Assistant.
+   Puedes crearlo en **Perfil → Seguridad → Tokens de acceso
+   de larga duración**. También puedes proporcionar `HA_TOKEN` en el entorno
+   del proceso. La consulta del inventario utiliza la API de plantillas.
+2. Ejecuta `sincronizar.bat`. La aplicación comprueba que ambas luces estén
+   disponibles y admitan color antes de enviar el primer efecto.
+
+El render evalúa ambos canales a 50 Hz. Cuando coinciden el brillo y la orden
+de color, pide el cambio para ambas luces en una sola llamada a Home Assistant.
+La cadencia efectiva depende de la lámpara y de ZHA. En `combo`, el pico
+de brillo es inmediato y el color puede fundirse hasta 200 ms entre pulsos.
+Con `combo_offbeat_flashes: false`, el reloj marca los destellos mientras
+tiene pulso y los ataques del audio toman el relevo al perderlo. Cada entidad
+admite una sola sesión de salida. El perfil JBL Charge 6 anticipa los pulsos
+100 ms para compensar el tiempo observado entre la orden y la publicación del
+brillo en Home Assistant. [Mediciones de los dos focos](docs/mediciones-destellos-zha.md)
+Los focos conservan el último color al salir. Para utilizar el
+Bridge con focos que sigan emparejados allí, selecciona `output.backend: hue`.
 
 ## Estado
 
@@ -48,6 +74,10 @@ py -3.11 -m venv .venv
 ```
 
 ### Lo principal
+
+En Windows, haz doble clic en `sincronizar.bat` para iniciar la sincronización.
+Ambas luces usan `combo` con el rango de brillo completo (0–100 %).
+Para detenerla, pulsa `Ctrl+C` en la ventana.
 
 ```powershell
 # Luces sincronizadas con lo que suene en el PC.

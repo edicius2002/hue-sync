@@ -96,6 +96,19 @@ def test_combo_prolonga_solo_el_pico_del_uno_confirmado():
     assert max(combo.render(replace(ctx, cfg=replace(ctx.cfg, downbeat_accent=0)))[0]) < 1
 
 
+def test_combo_con_pulso_confirmado_reserva_el_destello_para_el_beat():
+    ctx = make_ctx(0.5, cfg=EffectsConfig(combo_full_peak=True))
+    ctx.cfg.combo_offbeat_flashes = False
+    state = replace(ctx.state, last_audio_onset=ctx.now, onset_confirmed_at=ctx.now,
+                    last_onset_time=ctx.now, last_onset_strength=1.0)
+    ctx = replace(ctx, state=state)
+    combo = get_effect("combo")
+    assert max(combo.render(ctx)[0]) < 1
+    assert max(combo.render(replace(ctx, now=ANCHOR+PERIOD))[0]) == 1
+    ctx.clock.reset()
+    assert max(combo.render(ctx)[0]) == 1
+
+
 @pytest.mark.parametrize("locked", [True, False])
 def test_combo_destella_con_cada_ataque_confirmado_a_contratiempo(locked):
     ctx = make_ctx(0.5, locked=locked, cfg=EffectsConfig(combo_full_peak=True))

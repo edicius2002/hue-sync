@@ -271,7 +271,8 @@ def test_la_capa_de_composicion_esta_declarada_pero_inerte():
     todos los canales, sin mirar `channel_modes` ni `channel_gain`.
     """
     cfg = EffectsConfig()
-    assert cfg.channel_modes == ("combo", "harmony")
+    assert cfg.channel_modes == ("combo", "combo")
+    assert cfg.channel_range == ((0.0, 1.0), (0.0, 1.0))
     assert cfg.channel_gain == (0.7, 1.0)
     assert cfg.ceiling_channel is None
     assert cfg.ceiling_max_step == 0.03

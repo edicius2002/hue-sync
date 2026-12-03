@@ -169,7 +169,7 @@ def test_composicion_invalida_avisa_antes_del_loop(monkeypatch, capsys):
     salida = capsys.readouterr().out
     assert "AVISO: composicion invalida" in salida
     assert "esperaba 1" in salida
-    assert "channel_modes=('combo', 'harmony')" in salida
+    assert "channel_modes=('combo', 'combo')" in salida
 
 
 def test_el_guard_cenital_conserva_idle_al_volver_el_audio(monkeypatch):
