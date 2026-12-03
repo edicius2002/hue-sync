@@ -33,6 +33,26 @@ brillo en Home Assistant. [Mediciones de los dos focos](docs/mediciones-destello
 Los focos conservan el último color al salir. Para utilizar el
 Bridge con focos que sigan emparejados allí, selecciona `output.backend: hue`.
 
+## Catálogo de BPM en la Raspberry Pi
+
+Al cambiar de canción, Hue Sync envía el artista, título, álbum y duración
+por SSH a la Pi. La Pi busca esa edición en
+`~/.local/share/hue-sync/beats/catalogo.sqlite3`, recupera los mapas anteriores
+en JSON y consulta a los proveedores cuando necesita datos nuevos. Windows
+conserva la respuesta en memoria durante la sesión. El BPM orienta el detector
+de tempo. Si la edición tiene marcas de pulso, el motor las contrasta con los
+ataques del audio antes de usarlas para los destellos.
+
+El alias SSH predeterminado es `bodas`. Para usar otra Pi, configura
+`HUE_SYNC_PI_HOST` con su alias. La conexión requiere una clave SSH autorizada
+y una clave del servidor ya verificada. La Pi necesita Python 3.11 o superior
+y el paquete `requests`. Para instalar o actualizar el lector desde este
+repositorio, ejecuta `python deploy/install_pi_catalog.py`.
+
+Si la Pi está desconectada, Hue Sync continúa con el detector de audio
+y reintenta consultar el catálogo. Las letras y ajustes de Lyrica se guardan
+en su propia biblioteca de la Pi.
+
 ## Estado
 
 | Fase | Contenido | Estado |

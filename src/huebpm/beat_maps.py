@@ -12,8 +12,9 @@ from bisect import bisect_left, bisect_right
 from collections import deque
 from dataclasses import dataclass
 
-from .beat_catalog import BeatCatalog, BeatData
+from .beat_catalog import BeatData
 from .media import Playback, Track, read_playback
+from .pi_catalog import resolve_on_pi
 
 log = logging.getLogger(__name__)
 
@@ -246,31 +247,27 @@ class LiveBeatMaps:
         asyncio.run(poll())
 
     def _catalog_thread(self):
-        catalog = BeatCatalog()
         cache = {}
-        try:
-            while not self.stop_event.wait(0.20):
-                _, playing = self.transport
-                if not playing or time.perf_counter() - playing.observed > 1:
-                    continue
-                track = playing.track
-                entry = cache.get(track)
-                if entry and entry[0] > time.monotonic():
-                    self.result = track, entry[1]
-                    continue
-                try:
-                    data = catalog.resolve(track)
-                    ttl = 3600 if not data.beats else 86400
-                except Exception:
-                    log.debug("El catálogo no respondió", exc_info=True)
-                    data, ttl = BeatData(), 30
-                cache[track] = time.monotonic() + ttl, data
-                if len(cache) > 128:
-                    del cache[next(iter(cache))]
-                self.result = track, data
-                self.stop_event.wait(1.05)  # límite de consultas de MusicBrainz
-        finally:
-            catalog.http.close()
+        while not self.stop_event.wait(0.20):
+            _, playing = self.transport
+            if not playing or time.perf_counter() - playing.observed > 1:
+                continue
+            track = playing.track
+            entry = cache.get(track)
+            if entry and entry[0] > time.monotonic():
+                self.result = track, entry[1]
+                continue
+            try:
+                data = resolve_on_pi(track)
+                ttl = 3600 if not data.beats else 86400
+            except Exception as exc:
+                log.warning("Catálogo de la Raspberry inaccesible: %s", exc)
+                data, ttl = BeatData(), 30
+            cache[track] = time.monotonic() + ttl, data
+            if len(cache) > 128:
+                del cache[next(iter(cache))]
+            self.result = track, data
+            self.stop_event.wait(1.05)  # límite de consultas de MusicBrainz
 
     def select(self, engine, state, now, target):
         gen, playback = self.transport

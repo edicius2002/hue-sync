@@ -6,7 +6,6 @@ import hashlib
 import json
 import logging
 import math
-import os
 import re
 import sqlite3
 import statistics
@@ -58,10 +57,8 @@ def _bpm(value) -> float | None:
 
 
 class BeatCatalog:
-    def __init__(self, directory: Path | None = None):
-        self.directory = (
-            directory or Path(os.getenv("LOCALAPPDATA") or Path.home()) / "hue-sync" / "beats"
-        )
+    def __init__(self, directory: Path):
+        self.directory = directory
         self.http = requests.Session()
         self.http.headers["User-Agent"] = "hue-sync/0.1 (https://github.com/edicius2002/hue-sync)"
 
