@@ -152,6 +152,8 @@ class AnalysisEngine:
         self._frames_analyzed = 0
         self._last_onset_time = -1e9
         self._last_audio_onset = -1e9
+        self._onset_confirmed_at = -1e9
+        self._audio_onset_count = 0
         self._last_onset_strength = 0.0
         self._onset_rate = 0.0
         self._beat_strength = 0.0
@@ -186,7 +188,7 @@ class AnalysisEngine:
             sustain = self.sustain.push(f)
         self._frames_analyzed += len(frames)
 
-        self._detect_onsets(frames)
+        self._detect_onsets(frames, wall_t)
         self.chroma.process(samples)
         band_levels = self.bands.update(frames[-1].bands, dt)
         sub_bass = float(self.sub_bass.update(np.array([frames[-1].sub_bass]), dt)[0])
@@ -244,6 +246,8 @@ class AnalysisEngine:
                 sustain=sustain,
                 last_onset_time=self._last_onset_time,
                 last_audio_onset=self._last_audio_onset,
+                onset_confirmed_at=self._onset_confirmed_at,
+                audio_onset_count=self._audio_onset_count,
                 last_onset_strength=self._last_onset_strength,
                 sub_bass=sub_bass,
                 beat_strength=self._beat_strength,
@@ -255,7 +259,7 @@ class AnalysisEngine:
             )
         )
 
-    def _detect_onsets(self, frames) -> None:  # noqa: ANN001
+    def _detect_onsets(self, frames, wall_t: float) -> None:  # noqa: ANN001
         """Guarda y cuenta los golpes fuera de pulso.
 
         Los que caen en el beat ya los cubre la envolvente del reloj;
@@ -273,6 +277,8 @@ class AnalysisEngine:
                 continue
             wall = self.mapper.to_wall(onset.t)
             self._last_audio_onset = wall
+            self._onset_confirmed_at = wall_t
+            self._audio_onset_count += 1
             if self.clock.locked:
                 fase = self.clock.phase(wall)
                 distancia = min(fase, 1.0 - fase)

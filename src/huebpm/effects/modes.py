@@ -84,6 +84,19 @@ class WashEffect:
         return fill(scale(ctx.cfg.idle_color, level), ctx.channel_count)
 
 
+def _combo_peak_active(ctx: RenderContext) -> bool:
+    # A 50 Hz el foco recibe tres fotogramas a brillo máximo por pulso.
+    hold = 0.060
+    now = ctx.now_real if ctx.now_real is not None else ctx.now
+    if 0 <= now - ctx.state.onset_confirmed_at < hold:
+        return True
+    period = ctx.clock.period
+    if not period or ctx.clock.prediction_weight(now) <= 0:
+        return False
+    phase = ctx.clock.phase(ctx.now)
+    return phase * period < hold or (1.0 - phase) * period <= 0.5 / ctx.render_fps
+
+
 class ComboEffect:
     """El modo por defecto: color del espectro, brillo del beat.
 
@@ -94,10 +107,12 @@ class ComboEffect:
     name = "combo"
 
     def render(self, ctx: RenderContext) -> Channels:
-        envelope = beat_envelope(ctx, frame_peak=ctx.cfg.combo_full_peak)
-        brillo = min(1.0, envelope + onset_accent(ctx))
         color = apply_onset_flash(ctx, spectrum_color(ctx))
         peak = max(color)
+        if ctx.cfg.combo_full_peak and peak > 0 and _combo_peak_active(ctx):
+            return fill(tuple(value / peak for value in color), ctx.channel_count)
+        envelope = beat_envelope(ctx)
+        brillo = min(1.0, envelope + onset_accent(ctx))
         if ctx.cfg.combo_full_peak and peak > 0 and envelope > ctx.cfg.beat_floor:
             # Recupera el brillo perdido al mezclar bandas en proporción al pulso.
             strength = (envelope - ctx.cfg.beat_floor) / (1.0 - ctx.cfg.beat_floor)

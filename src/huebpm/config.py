@@ -258,7 +258,7 @@ class EffectsConfig:
     beat_floor: float = 0.12
     """Brillo entre golpes. A cero la luz parpadea de forma agresiva."""
     combo_full_peak: bool = False
-    """Recupera el brillo de la mezcla espectral durante el pulso de combo."""
+    """Lleva combo al brillo máximo en cada pulso del reloj y cada ataque confirmado."""
 
     bass_color: tuple[float, float, float] = (1.0, 0.12, 0.0)
     mid_color: tuple[float, float, float] = (0.1, 1.0, 0.25)

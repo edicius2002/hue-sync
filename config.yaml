@@ -134,7 +134,7 @@ effects:
   beat_attack: 0.08
   beat_decay: 4.0          # caida tras el golpe, en unidades de 1/beat
   beat_floor: 0.12         # brillo entre golpes; a 0 parpadea agresivo
-  combo_full_peak: true    # lleva el color al brillo máximo en el golpe fuerte
+  combo_full_peak: true    # brillo máximo en cada pulso y ataque detectado
 
   # Mapeo frecuencia -> color.
   bass_color: [1.0, 0.12, 0.0]

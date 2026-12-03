@@ -119,6 +119,10 @@ class AudioState:
     dropped_samples: int = 0
     last_audio_onset: float = -1e9
     """Último ataque confirmado, incluidos los que coinciden con el pulso."""
+    onset_confirmed_at: float = -1e9
+    """Tiempo de pared en el que el análisis confirmó el último ataque."""
+    audio_onset_count: int = 0
+    """Total de ataques confirmados desde el inicio de la sesión."""
 
 
 class StatePublisher:

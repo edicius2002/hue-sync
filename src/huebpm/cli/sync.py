@@ -92,6 +92,8 @@ def run_sync(
     channel_modes = (mode,) * channel_count if mode else cfg.effects.channel_modes
     composition = CompositionEffect(effect, channel_modes)
     composition_valid = composition.is_valid(channel_count, cfg.effects)
+    active_modes = channel_modes if composition_valid else (effect.name,) * channel_count
+    combo_channels = [i for i, name in enumerate(active_modes) if name == "combo"]
     controls_valid = controls_shape_valid and _output_controls_valid(channel_count, cfg.effects)
 
     comp = cfg.render.latency_compensation_ms / 1000.0
@@ -136,6 +138,7 @@ def run_sync(
     previous_colors: dict[int, Color] = {}
     peak_references: dict[int, float] = {}
     sent_peaks: dict[int, float] = {}
+    last_onset_count = full_onsets = 0
     maps = LiveBeatMaps() if beat_maps else None
     last_source = None
 
@@ -172,10 +175,14 @@ def run_sync(
                 if session is not None:
                     if session.send(channels):
                         sent += 1
+                        if (state.audio_onset_count > last_onset_count and combo_channels
+                                and all(max(channels[i]) == 1.0 for i in combo_channels)):
+                            full_onsets += 1
                         for channel, rgb in channels.items():
                             sent_peaks[channel] = max(sent_peaks.get(channel, 0.0), max(rgb))
                     else:
                         failed += 1
+                    last_onset_count = state.audio_onset_count
                     session.keepalive()
 
                 source = maps.status if maps else "LOCAL"
@@ -183,7 +190,9 @@ def run_sync(
                     next_status = now + (0.1 if sys.stdout.isatty() else 15.0)
                     last_source = source
                     _status(state, engine, channels, sent, failed, limiter,
-                            active.name, lookahead, source, sent_peaks)
+                            active.name, lookahead, source, sent_peaks,
+                            (full_onsets, last_onset_count) if session and combo_channels
+                            and cfg.effects.combo_full_peak else None)
                     sent_peaks.clear()
     except KeyboardInterrupt:
         pass
@@ -329,7 +338,7 @@ def _context(engine, state, now, channel_count, cfg, now_real=None) -> RenderCon
 
 
 def _status(state, engine, channels, sent, failed, limiter, mode, now,
-            source="LOCAL", sent_peaks=None) -> None:  # noqa: ANN001
+            source="LOCAL", sent_peaks=None, onset_coverage=None) -> None:  # noqa: ANN001
     bpm = f"{state.bpm:6.1f}" if state.bpm else "  --  "
     r, g, b = next(iter(channels.values()))
     niveles = "".join(
@@ -360,5 +369,7 @@ def _status(state, engine, channels, sent, failed, limiter, mode, now,
         line += "pico RGB " + " ".join(
             f"ch{channel}={int(255 * peak)}/255" for channel, peak in sorted(sent_peaks.items())
         )
+    if onset_coverage:
+        line += f"  ataques al 100% {onset_coverage[0]}/{onset_coverage[1]}"
     sys.stdout.write("\r" + line if sys.stdout.isatty() else line + "\n")
     sys.stdout.flush()

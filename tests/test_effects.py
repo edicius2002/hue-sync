@@ -14,6 +14,7 @@ import pytest
 
 from huebpm.analysis.beatclock import BeatClock
 from huebpm.analysis.tempo import TempoEstimate
+from huebpm.beat_maps import MapBeat
 from huebpm.config import EffectsConfig
 from huebpm.effects.base import (
     RenderContext,
@@ -68,6 +69,32 @@ def test_combo_conserva_el_brillo_de_reposo_si_caduca_el_reloj():
     ctx = replace(ctx, now=ANCHOR + 5)
     original = replace(ctx, cfg=EffectsConfig(combo_full_peak=False))
     assert get_effect("combo").render(ctx) == get_effect("combo").render(original)
+
+
+@pytest.mark.parametrize("beat", range(4))
+def test_combo_mantiene_el_maximo_en_cada_tiempo_del_compas(beat):
+    ctx = make_ctx(beat + 0.08, cfg=EffectsConfig(combo_full_peak=True))
+    ctx = replace(ctx, channel_count=2, bar_locked=True, beat_in_bar=beat)
+    assert all(max(rgb) == 1 for rgb in get_effect("combo").render(ctx).values())
+
+
+def test_combo_con_mapa_verificado_marca_tambien_los_beats_sin_ataque():
+    ctx = make_ctx(0, locked=False, cfg=EffectsConfig(combo_full_peak=True))
+    for start, end in ((1.0, 1.6), (1.6, 2.18), (2.18, 2.8)):
+        mapped = replace(ctx, clock=MapBeat(start, end - start), now=start + 0.04)
+        assert max(get_effect("combo").render(mapped)[0]) == 1.0
+        assert max(get_effect("combo").render(replace(mapped, now=(start + end) / 2))[0]) < 1
+
+
+@pytest.mark.parametrize("locked", [True, False])
+def test_combo_destella_con_cada_ataque_confirmado_a_contratiempo(locked):
+    ctx = make_ctx(0.5, locked=locked, cfg=EffectsConfig(combo_full_peak=True))
+    state = replace(ctx.state, silent=False, last_audio_onset=ctx.now - 0.085,
+                    onset_confirmed_at=ctx.now - 0.030)
+    ctx = replace(ctx, state=state, now_real=ctx.now, now=ctx.now + 0.05, channel_count=2)
+    assert all(max(rgb) == 1 for rgb in get_effect("combo").render(ctx).values())
+    later = replace(ctx, now_real=ctx.now_real + 0.15, now=ctx.now + 0.15)
+    assert all(max(rgb) < 1 for rgb in get_effect("combo").render(later).values())
 
 
 def test_el_render_deja_de_pulsar_si_se_detienen_los_callbacks():

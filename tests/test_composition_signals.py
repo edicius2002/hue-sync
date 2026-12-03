@@ -158,11 +158,13 @@ def test_la_tasa_descarta_los_golpes_en_el_pulso():
             return Onset(t=t, strength=1.0)
 
     engine.onsets = DetectorEnElPulso()  # type: ignore[assignment]
-    engine._detect_onsets([_frame(0.0, 0.0), _frame(0.5, 0.0), _frame(1.0, 0.0)])
+    engine._detect_onsets([_frame(0.0, 0.0), _frame(0.5, 0.0), _frame(1.0, 0.0)], wall_t=1.02)
 
     # Los tres caen exactamente en beats: son pulso comun, no sincopa.
     assert engine._last_onset_time == -1e9
     assert engine._onset_rate == 0.0
+    assert engine._onset_confirmed_at == 1.02
+    assert engine._audio_onset_count == 3
 
 
 def test_el_motor_publica_las_tres_senales_en_el_estado():
