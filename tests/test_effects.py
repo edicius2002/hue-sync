@@ -7,13 +7,22 @@ salto a la baja justo antes del beat se ve como un parpadeo raro.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
 from huebpm.analysis.beatclock import BeatClock
 from huebpm.analysis.tempo import TempoEstimate
 from huebpm.config import EffectsConfig
-from huebpm.effects.base import RenderContext, beat_envelope, fill, saturate, spectrum_color
+from huebpm.effects.base import (
+    RenderContext,
+    beat_envelope,
+    fill,
+    saturate,
+    smooth_envelope,
+    spectrum_color,
+)
 from huebpm.effects.modes import EFFECTS, get_effect
 from huebpm.state import AudioState
 
@@ -41,6 +50,16 @@ def make_ctx(phase: float, bands=(0.9, 0.3, 0.1), locked: bool = True, cfg=None)
 
 def test_envolvente_maxima_en_el_golpe():
     assert beat_envelope(make_ctx(0.0)) == pytest.approx(1.0)
+
+
+def test_el_render_deja_de_pulsar_si_se_detienen_los_callbacks():
+    ctx = make_ctx(0)
+    # La fase visible es la misma. Solo envejece la ultima evidencia.
+    late = replace(ctx, now=ANCHOR + 3.5)
+    assert beat_envelope(late) == pytest.approx(ctx.cfg.beat_floor)
+    assert smooth_envelope(replace(late, now=late.now + PERIOD / 2)) == pytest.approx(1)
+    fading = replace(ctx, now=ANCHOR + 3, now_real=ANCHOR + 2.75)
+    assert beat_envelope(fading) == pytest.approx((1 + ctx.cfg.beat_floor) / 2)
 
 
 def test_envolvente_decae_tras_el_golpe():

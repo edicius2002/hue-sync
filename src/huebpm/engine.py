@@ -196,10 +196,14 @@ class AnalysisEngine:
         if silent:
             if self._silence_since is None:
                 self._silence_since = stream_now
-            elif stream_now - self._silence_since > self.cfg.silence_timeout:
+            elif self.clock.locked and stream_now - self._silence_since > self.cfg.silence_timeout:
                 self.clock.reset()
         else:
             self._silence_since = None
+
+        wall_now = self.mapper.to_wall(stream_now)
+        if self.clock.locked and self.clock.is_stale(wall_now):
+            self.clock.reset()
 
         if (
             not silent
@@ -217,9 +221,15 @@ class AnalysisEngine:
                         last_beat_time=self.mapper.to_wall(est.last_beat_time),
                         confidence=est.confidence,
                     ),
-                    self.mapper.to_wall(stream_now),
+                    wall_now,
                 )
 
+        # Una caja seca deja bloques mudos justo donde el render debe
+        # anticipar el golpe siguiente. Mantener el patrón hasta un período.
+        hold = min(self.clock.period or 0.0, self.cfg.silence_timeout)
+        render_silent = (
+            self._silence_since is not None and stream_now - self._silence_since >= hold
+        )
         self.publisher.publish(
             AudioState(
                 t=stream_now,
@@ -238,7 +248,7 @@ class AnalysisEngine:
                 onset_rate=self._onset_rate,
                 spectrum_step=spectrum_step,
                 rms=rms,
-                silent=silent,
+                silent=render_silent,
                 frames_analyzed=self._frames_analyzed,
             )
         )

@@ -111,4 +111,6 @@ def test_los_nuevos_looks_ignoran_las_senales_de_composicion(look, field):
     ctx = contexto(**{field: 0.0})
     apagado = get_effect(look).render(ctx)
     encendido = get_effect(look).render(replace(ctx, state=replace(ctx.state, **{field: 1.0})))
-    assert apagado == pytest.approx(encendido, abs=1e-12)
+    assert apagado.keys() == encendido.keys()
+    for canal, color in apagado.items():
+        assert color == pytest.approx(encendido[canal], abs=1e-12)

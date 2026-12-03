@@ -124,6 +124,19 @@ def test_el_periodo_se_suaviza_no_salta():
     assert clock.period != pytest.approx(60.0 / 124.0)
 
 
+@pytest.mark.parametrize("index", [30, 121, 600, 1201])
+def test_cambiar_el_periodo_conserva_el_pulso_reciente_y_su_indice(index):
+    clock = BeatClock()
+    for k in range(index):
+        clock.update(estimate(120, k / 2), k / 2)
+    t = index / 2
+    clock.update(estimate(60 / 0.501, t), t)
+    assert clock.beat_time(index) == pytest.approx(t, abs=1e-9)
+    assert clock.beat_index(t + 0.000001) == index
+    assert clock.beat_time(index + 1) == pytest.approx(t + 0.50012, abs=1e-9)
+    assert clock.generation == 1
+
+
 def test_salto_de_octava_necesita_votos_consecutivos():
     """Un pasaje con el doble de densidad ritmica no debe desenganchar el
     reloj a la primera."""
@@ -154,6 +167,15 @@ def test_is_stale_tras_el_timeout():
     clock.update(estimate(120.0, 10.0), 10.0)
     assert not clock.is_stale(11.0)
     assert clock.is_stale(20.0)
+
+
+def test_un_salto_de_octava_sin_confirmar_no_renueva_la_fase():
+    clock = BeatClock(stale_after=3)
+    clock.update(estimate(120, 10), 10)
+    clock.update(estimate(60, 12.8), 12.8)
+    assert clock.is_stale(13.1)
+    clock.update(estimate(120, 13), 13.2)
+    assert not clock.is_stale(13.2)
 
 
 def test_reset_desengancha():

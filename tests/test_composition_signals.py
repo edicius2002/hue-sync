@@ -19,6 +19,32 @@ from huebpm.engine import AnalysisEngine
 SR = 48000
 
 
+def test_pausa_entre_golpes_y_silencio_sostenido():
+    engine = AnalysisEngine(SR, AnalysisConfig())
+    engine.feed(np.ones(1024, np.float32), 0, 1024 / SR)
+    engine.clock.update(TempoEstimate(120, 0.5, 0.0, 1.0), 0.0)
+    zeros = np.zeros(256, np.float32)
+    for i in range(1024, SR * 3, 256):
+        t = (i + 256) / SR
+        engine.feed(zeros, i, t)
+        if 0.1 < t < 0.45:
+            assert not engine.state.silent
+        if t > 0.6:
+            assert engine.state.silent
+    assert not engine.clock.locked
+    assert engine.clock.generation == 2
+
+
+def test_tono_continuo_pierde_el_pulso_al_caducar_la_evidencia():
+    engine = AnalysisEngine(SR, AnalysisConfig())
+    engine.clock.update(TempoEstimate(120, 0.5, 0, 1), 0)
+    cycle = np.sin(2 * np.pi * np.arange(64) / 64).astype('f')
+    for i in range(0, 4 * SR, 256):
+        engine.feed(np.tile(cycle, 4), i, (i + 256) / SR)
+    assert not engine.state.silent
+    assert not engine.clock.locked
+
+
 def _tono(freq: float, duration: float = 1.0, amplitude: float = 0.5) -> np.ndarray:
     t = np.arange(int(SR * duration)) / SR
     return (amplitude * np.sin(2 * np.pi * freq * t)).astype(np.float32)

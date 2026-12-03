@@ -90,7 +90,8 @@ def beat_envelope(ctx: RenderContext) -> float:
     if ctx.bar_locked and ctx.beat_in_bar != 0:
         level *= 1.0 - cfg.downbeat_accent
 
-    return cfg.beat_floor + (1.0 - cfg.beat_floor) * level
+    now = ctx.now_real if ctx.now_real is not None else ctx.now
+    return cfg.beat_floor + (1.0 - cfg.beat_floor) * level * ctx.clock.prediction_weight(now)
 
 
 def smooth_envelope(ctx: RenderContext) -> float:
@@ -107,7 +108,9 @@ def smooth_envelope(ctx: RenderContext) -> float:
     """
     if not ctx.clock.locked:
         return 1.0
-    return 0.5 + 0.5 * math.cos(2.0 * math.pi * ctx.clock.phase(ctx.now))
+    now = ctx.now_real if ctx.now_real is not None else ctx.now
+    dip = 0.5 - 0.5 * math.cos(2.0 * math.pi * ctx.clock.phase(ctx.now))
+    return 1.0 - dip * ctx.clock.prediction_weight(now)
 
 
 def onset_accent(ctx: RenderContext) -> float:
