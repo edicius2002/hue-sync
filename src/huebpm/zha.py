@@ -160,19 +160,31 @@ class ZhaSession:
         available = self.lights()
         entities = []
         for target in self.config.lights:
-            matches = [row for row in available if target in (row["ieee"], row["entity"])]
+            matches = [row for row in available if target in (
+                row["ieee"], row["entity"], self.config.guarded_lights.get(row["ieee"]),
+            )]
             if not matches:
                 raise ZhaError(f"{target} aún no figura en ZHA. Comprueba el emparejamiento.")
             if len(matches) > 1:
                 raise ZhaError(f"{target} tiene varias luces. Elige la entidad light.* en output.lights.")
             light = matches[0]
             entity = light["entity"]
-            if entity in entities:
-                raise ZhaError(f"{entity} está seleccionado en dos canales.")
             if light["state"] not in ("on", "off"):
                 raise ZhaError(f"{entity} no está disponible ({light['state']}).")
             if not {"hs", "xy", "rgb", "rgbw", "rgbww"}.intersection(light["modes"]):
                 raise ZhaError(f"{entity} no admite efectos de color RGB.")
+            guarded = self.config.guarded_lights.get(light["ieee"])
+            if guarded is not None:
+                check = self._request("template", {
+                    "template": "{{ (entity in integration_entities('template') and "
+                                "states(entity) in ['on', 'off']) | to_json }}",
+                    "variables": {"entity": guarded},
+                })
+                if guarded == entity or json.loads(check.text) is not True:
+                    raise ZhaError(f"La luz protegida {guarded} no está disponible.")
+                entity = guarded
+            if entity in entities:
+                raise ZhaError(f"{entity} está seleccionado en dos canales.")
             entities.append(entity)
         with ExitStack() as claims:
             for entity in entities:

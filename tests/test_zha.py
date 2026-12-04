@@ -261,3 +261,38 @@ def test_un_solo_emisor_por_entidad_hasta_que_se_cierre(monkeypatch):
     finally:
         first.stop()
         other.stop()
+
+
+def test_moon_siempre_usa_la_luz_protegida_incluso_al_elegir_la_radio(monkeypatch, tmp_path):
+    monkeypatch.setattr("huebpm.zha.gettempdir", lambda: str(tmp_path))
+    cfg = OutputConfig(lights=("light.moon_radio", SUN), guarded_lights={MOON: "light.moon"})
+    session = ZhaSession(cfg)
+    monkeypatch.setattr(session, "lights", lambda: [
+        light("light.moon_radio", MOON), light("light.r3", SUN),
+    ])
+    request = Mock(return_value=Mock(text="true"))
+    monkeypatch.setattr(session, "_request", request)
+    try:
+        session.start()
+        assert session.entities == ["light.moon", "light.r3"]
+        request.reset_mock()
+        assert session.send(dict.fromkeys((0, 1), (0, .2, .5)))
+        session.pending.result(timeout=2)
+        request.assert_called_once()
+        assert request.call_args.args[1]["entity_id"] == ["light.moon", "light.r3"]
+    finally:
+        session.stop()
+
+
+def test_no_usa_la_radio_si_falta_la_luz_protegida(monkeypatch):
+    session = ZhaSession(OutputConfig(lights=(MOON,), guarded_lights={MOON: "light.moon"}))
+    monkeypatch.setattr(session, "lights", lambda: [light("light.moon_radio", MOON)])
+    request = Mock(return_value=Mock(text="false"))
+    monkeypatch.setattr(session, "_request", request)
+    try:
+        with pytest.raises(ZhaError, match="protegida"):
+            session.start()
+        assert not session.entities
+        assert all(c.args[0] == "template" for c in request.call_args_list)
+    finally:
+        session.stop()
