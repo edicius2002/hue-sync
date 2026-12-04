@@ -1,0 +1,35 @@
+# Requiere que la entidad ZHA de la bombilla física se llame light.moon_radio.
+- light:
+    - name: Moon
+      unique_id: moon_presencia_r3_v1
+      default_entity_id: light.moon
+      availability: "{{ states('light.moon_radio') in ['on', 'off'] }}"
+      state: "{{ is_state('light.moon_radio', 'on') }}"
+      level: "{{ state_attr('light.moon_radio', 'brightness') }}"
+      xy: "{{ state_attr('light.moon_radio', 'xy_color') }}"
+      temperature_kelvin: "{{ state_attr('light.moon_radio', 'color_temp_kelvin') }}"
+      min_kelvin: 2000
+      max_kelvin: 6535
+      effect_list: "{{ state_attr('light.moon_radio', 'effect_list') or [] }}"
+      effect: "{{ state_attr('light.moon_radio', 'effect') }}"
+      supports_transition: true
+      turn_on: &encendido_con_presencia
+        - condition: state
+          entity_id: binary_sensor.third_reality_inc_3rpl01084z_occupancy
+          state: "on"
+        - action: light.turn_on
+          target:
+            entity_id: light.moon_radio
+          data: >-
+            {{ dict([('brightness', brightness), ('xy_color', xy),
+                     ('color_temp_kelvin', color_temp_kelvin), ('effect', effect),
+                     ('transition', transition)] | rejectattr('1', 'undefined')) }}
+      set_level: *encendido_con_presencia
+      set_xy: *encendido_con_presencia
+      set_temperature: *encendido_con_presencia
+      set_effect: *encendido_con_presencia
+      turn_off:
+        - action: light.turn_off
+          target:
+            entity_id: light.moon_radio
+          data: "{{ {'transition': transition} if transition is defined else {} }}"

@@ -521,6 +521,7 @@ class OutputConfig:
     url: str = "http://127.0.0.1:8123"
     lights: tuple[str, ...] = ()
     max_fps: float = 4.0
+    guarded_lights: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -709,6 +710,13 @@ def load_config(path: Path | str | None = None) -> Config:
         for e in lights
     ) or len(set(lights)) != len(lights):
         raise ValueError("output.lights debe listar entidades light.* o direcciones Zigbee en minúsculas sin repetir.")
+    guards = cfg.output.guarded_lights
+    if not isinstance(guards, dict) or not all(
+        isinstance(ieee, str) and re.fullmatch(r"(?:[0-9a-f]{2}:){7}[0-9a-f]{2}", ieee)
+        and isinstance(entity, str) and re.fullmatch(r"light\.[a-z0-9_]+", entity)
+        for ieee, entity in guards.items()
+    ) or len(set(guards.values())) != len(guards):
+        raise ValueError("output.guarded_lights debe asociar cada dirección Zigbee a una luz protegida distinta.")
     if type(cfg.output.max_fps) not in (int, float) or not 0 < cfg.output.max_fps <= 50:
         raise ValueError("output.max_fps debe ser mayor que cero y como máximo 50.")
     return cfg
