@@ -263,7 +263,8 @@ def test_un_solo_emisor_por_entidad_hasta_que_se_cierre(monkeypatch):
         other.stop()
 
 
-def test_moon_siempre_usa_la_luz_protegida_incluso_al_elegir_la_radio(monkeypatch):
+def test_moon_siempre_usa_la_luz_protegida_incluso_al_elegir_la_radio(monkeypatch, tmp_path):
+    monkeypatch.setattr("huebpm.zha.gettempdir", lambda: str(tmp_path))
     cfg = OutputConfig(lights=("light.moon_radio", SUN), guarded_lights={MOON: "light.moon"})
     session = ZhaSession(cfg)
     monkeypatch.setattr(session, "lights", lambda: [
