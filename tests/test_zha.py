@@ -1,5 +1,6 @@
 from concurrent.futures import Future
 from threading import Event
+from time import perf_counter, sleep
 from unittest.mock import Mock
 
 import pytest
@@ -16,22 +17,63 @@ def light(entity, ieee):
     return dict(entity=entity, ieee=ieee, modes=["xy"], state="off")
 
 
+def wait_for_outputs(session):
+    for output in session.outputs.values():
+        if output.pending is not None:
+            output.pending.result(timeout=2)
+
+
+def test_tercero_atascado_cuatro_segundos_no_detiene_pulsos_de_moon(monkeypatch):
+    cfg = OutputConfig(url="http://isolation.invalid", lights=(MOON, SUN), max_fps=50)
+    session = ZhaSession(cfg)
+    monkeypatch.setattr(session, "lights", lambda: [light("light.moon", MOON), light("light.r3", SUN)])
+    commands = {"light.moon": [], "light.r3": []}
+    entered = Event()
+
+    def post(http, url, *, json, **kwargs):
+        targets = json["entity_id"]
+        for entity in targets if isinstance(targets, list) else [targets]:
+            commands[entity].append(json["brightness"])
+        if "light.r3" in targets and not entered.is_set():
+            entered.set()
+            sleep(4)
+            raise requests.ReadTimeout("Third Reality")
+        return Mock(status_code=200)
+
+    monkeypatch.setattr(requests.Session, "post", post)
+    session.start()
+    try:
+        assert session.send({0: (1, 0, 0), 1: (1, 0, 0)})
+        assert entered.wait(1)
+        start = perf_counter()
+        while (elapsed := perf_counter() - start) < 4.6:
+            # Ocho pulsos a 120 BPM. Al recuperarse, el brillo vigente es 64.
+            level = (1 if elapsed % .5 < .2 else .25) if elapsed < 4 else .25
+            session.send(dict.fromkeys((0, 1), (level, 0, 0)))
+            sleep(.01)
+    finally:
+        session.stop()
+    assert commands["light.moon"] == [255, 64] * 8
+    assert commands["light.r3"] == [255, 64]
+    assert session.failed_frames == 1
+
+
 def test_un_timeout_descarta_el_frame_y_reanuda_con_el_color_actual(monkeypatch):
     session = ZhaSession(OutputConfig())
     session.entities = ["light.test"]
     response = Mock(status_code=200)
     post = Mock(side_effect=[requests.ReadTimeout("prueba"), response])
-    monkeypatch.setattr(session.http, "post", post)
+    monkeypatch.setattr(requests.Session, "post", post)
     now = 100.0
     monkeypatch.setattr("huebpm.zha.time.monotonic", lambda: now)
     try:
         assert session.send({0: (1, 0, 0)})
-        session.pending.exception(timeout=2)
+        session.outputs["light.test"].pending.exception(timeout=2)
         session.keepalive()
         assert not session.send({0: (0, 1, 0)})
         now += 3
         assert session.send({0: (0, 0, 1)})
-        session.pending.result(timeout=2)
+        wait_for_outputs(session)
         session.keepalive()
         assert session.failed_frames == 1
         assert [c.kwargs["json"]["rgb_color"] for c in post.call_args_list] == [
@@ -44,10 +86,10 @@ def test_un_timeout_descarta_el_frame_y_reanuda_con_el_color_actual(monkeypatch)
 def test_credencial_revocada_durante_el_envio_sigue_siendo_fatal(monkeypatch):
     session = ZhaSession(OutputConfig())
     session.entities = ["light.test"]
-    monkeypatch.setattr(session.http, "post", Mock(return_value=Mock(status_code=401)))
+    monkeypatch.setattr(requests.Session, "post", Mock(return_value=Mock(status_code=401)))
     try:
         assert session.send({0: (.5, 0, 0)})
-        session.pending.exception(timeout=2)
+        session.outputs["light.test"].pending.exception(timeout=2)
         with pytest.raises(TokenRechazado):
             session.keepalive()
     finally:
@@ -60,7 +102,7 @@ def test_un_envio_lento_no_bloquea_render_ni_encola_colores_viejos(monkeypatch):
     release = Event()
     requests = []
 
-    def slow(path, data):
+    def slow(path, data, **kwargs):
         requests.append(data["brightness"])
         assert release.wait(1), "la petición bloqueó el hilo de render"
 
@@ -82,20 +124,20 @@ def test_con_zha_ocupado_205ms_los_golpes_previstos_llegan_al_maximo(monkeypatch
     peaks = []
     busy_until = None
 
-    def submit(fn, changes, transition):
+    def submit(self, fn, request, action, payload):
         nonlocal busy_until
         assert busy_until is None
         busy_until = now + 0.205
-        if changes["light.moon"][0] == 255:
+        if payload["brightness"] == 255:
             peaks.append(tick)
         return Future()
 
-    monkeypatch.setattr(session.worker, "submit", submit)
+    monkeypatch.setattr(zha.ThreadPoolExecutor, "submit", submit)
     monkeypatch.setattr(zha.time, "monotonic", lambda: now)
     for tick in range(300):
         now = tick / 50
         if busy_until is not None and now >= busy_until:
-            session.pending.set_result(0.205)
+            session.outputs["light.moon"].pending.set_result(0.205)
             busy_until = None
         ticks_to_beat = (5 - tick) % 25
         level = 1.0 if ticks_to_beat == 0 else 0.2 + (tick % 7) * 0.01
@@ -114,13 +156,39 @@ def test_golpe_usa_solo_nivel_y_actualiza_el_color_entre_golpes(monkeypatch):
     for now, color in frames:
         monkeypatch.setattr(zha.time, "monotonic", lambda t=now: t)
         assert session.send({0: color}, rhythmic_channels=(0,))
-        session.pending.result(timeout=2)
+        wait_for_outputs(session)
     session.stop()
     payloads = [call.args[1] for call in request.call_args_list]
     assert [p["brightness"] for p in payloads] == [102, 255, 51, 255]
     assert [p.get("rgb_color") for p in payloads] == [[255, 0, 0], None, [0, 255, 0], None]
     assert payloads[2]["transition"] >= 0.1
     assert payloads[1]["transition"] == payloads[3]["transition"] == 0
+
+
+def test_descenso_de_brillo_sin_cambio_de_color_entre_pulsos(monkeypatch):
+    from huebpm import zha
+
+    session = ZhaSession(OutputConfig(max_fps=50))
+    session.entities = ["light.moon", "light.third_reality"]
+    request = Mock()
+    monkeypatch.setattr(session, "_request", request)
+    # Niveles observados en HA. El último descenso deja menos de una décima.
+    frames = [(0, 255, None), (.15, 79, .396), (.32, 41, .226),
+              (.46, 26, .086), (.546, 255, None)]
+    try:
+        for now, level, remaining in frames:
+            monkeypatch.setattr(zha.time, "monotonic", lambda t=now: t)
+            rgb = (level / 255, 0, 0)
+            assert session.send({0: rgb, 1: rgb}, next_beat_in=remaining, rhythmic_channels=(0, 1))
+            wait_for_outputs(session)
+    finally:
+        session.stop()
+    commands = [call.args[1] for call in request.call_args_list]
+    for entity in session.entities:
+        sent = [cmd for cmd in commands if cmd["entity_id"] == entity]
+        assert [cmd["brightness"] for cmd in sent] == [255, 79, 41, 26, 255]
+        assert [cmd["transition"] for cmd in sent] == [0, .1, .1, 0, 0]
+        assert all("rgb_color" not in cmd for cmd in sent[1:])
 
 
 def test_color_se_renueva_entre_beats_sin_alargar_el_siguiente_pico(monkeypatch):
@@ -135,7 +203,7 @@ def test_color_se_renueva_entre_beats_sin_alargar_el_siguiente_pico(monkeypatch)
                                     (.42, (0, 0, 1), None)]:
             monkeypatch.setattr(zha.time, "monotonic", lambda t=now: t)
             assert session.send({0: rgb}, next_beat_in=remaining, rhythmic_channels=(0,))
-            session.pending.result(timeout=2)
+            wait_for_outputs(session)
     finally:
         session.stop()
     changes = [call.args[1] for call in request.call_args_list]
@@ -181,11 +249,12 @@ def test_ruta_por_ieee_color_brillo_y_limite(monkeypatch):
     session.start()
     frame = {0: (0.5, 0, 0), 1: (0, 0, 0)}
     assert session.send(frame)
-    session.pending.result(timeout=2)
-    assert request.call_args_list[0].args == ("services/light/turn_on", {
+    wait_for_outputs(session)
+    calls = {call.args[1]["entity_id"]: call.args for call in request.call_args_list}
+    assert calls["light.renamed"] == ("services/light/turn_on", {
         "entity_id": "light.renamed", "brightness": 128, "rgb_color": [255, 0, 0], "transition": 0,
     })
-    assert request.call_args_list[1].args == ("services/light/turn_off", {
+    assert calls["light.sun"] == ("services/light/turn_off", {
         "entity_id": "light.sun", "transition": 0,
     })
     assert session.send({0: (0, 1, 0), 1: (1, 0, 0)}) is None
@@ -223,28 +292,21 @@ def test_sync_zha_sin_credenciales_hue(monkeypatch):
     request = Mock()
     monkeypatch.setattr(ZhaSession, "_request", request)
     ejecutar_frames(monkeypatch, [AudioState(silent=True)], [100, 101], cfg=cfg)
-    request.assert_called_once()
-    assert request.call_args.args[1]["entity_id"] == ["light.moon", "light.sun"]
+    assert sorted(call.args[1]["entity_id"] for call in request.call_args_list) == ["light.moon", "light.sun"]
     assert sync.run_sync(cfg, area_id="area-hue") == 1
 
 
-def test_agrupa_solo_ordenes_zha_identicas(monkeypatch):
+def test_dos_timeouts_del_mismo_frame_se_cuentan_una_vez(monkeypatch):
     session = ZhaSession(OutputConfig())
-    request = Mock()
-    monkeypatch.setattr(session, "_request", request)
+    session.entities = ["light.moon", "light.third_reality"]
+    post = Mock(side_effect=requests.ReadTimeout("prueba"))
+    monkeypatch.setattr(requests.Session, "post", post)
     try:
-        session._write_frame({
-            "light.moon": (64, (255, 100, 0)),
-            "light.third_reality": (64, (255, 100, 0)),
-            "light.otro": (64, None),
-        }, 0)
+        assert session.send(dict.fromkeys((0, 1), (.25, .5, 1)))
     finally:
         session.stop()
-    assert [c.args[1] for c in request.call_args_list] == [
-        {"entity_id": ["light.moon", "light.third_reality"], "brightness": 64,
-         "rgb_color": [255, 100, 0], "transition": 0},
-        {"entity_id": "light.otro", "brightness": 64, "transition": 0},
-    ]
+    assert session.failed_frames == 1
+    assert sorted(call.kwargs["json"]["entity_id"] for call in post.call_args_list) == session.entities
 
 
 def test_un_solo_emisor_por_entidad_hasta_que_se_cierre(monkeypatch):
@@ -277,9 +339,8 @@ def test_moon_siempre_usa_la_luz_protegida_incluso_al_elegir_la_radio(monkeypatc
         assert session.entities == ["light.moon", "light.r3"]
         request.reset_mock()
         assert session.send(dict.fromkeys((0, 1), (0, .2, .5)))
-        session.pending.result(timeout=2)
-        request.assert_called_once()
-        assert request.call_args.args[1]["entity_id"] == ["light.moon", "light.r3"]
+        wait_for_outputs(session)
+        assert sorted(call.args[1]["entity_id"] for call in request.call_args_list) == ["light.moon", "light.r3"]
     finally:
         session.stop()
 

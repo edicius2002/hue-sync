@@ -1,7 +1,7 @@
 # Hue BPM Sync
 
-Sincronizador de focos Philips Hue con el audio de Windows. Detecta el tempo,
-predice el próximo pulso y calcula el color de cada canal. Admite Hue
+Sincronizador de luces con el audio de Windows. El motor en la Raspberry Pi
+detecta el tempo, predice el próximo pulso y calcula el color de cada canal. Admite Hue
 Entertainment y focos emparejados al SONOFF mediante Home Assistant y ZHA.
 
 ## Salida por el SONOFF de esta PC
@@ -25,8 +25,10 @@ ZHA mantiene el control del puerto USB en WSL.
 2. Ejecuta `sincronizar.bat`. La aplicación comprueba que ambas luces estén
    disponibles y admitan color antes de enviar el primer efecto.
 
-El render evalúa ambos canales a 50 Hz. Cuando coinciden el brillo y la orden
-de color, pide el cambio para ambas luces en una sola llamada a Home Assistant.
+El render evalúa ambos canales a 50 Hz. Cada foco tiene una conexión a Home
+Assistant y admite una petición en curso. Si un foco tarda en responder, el
+otro sigue recibiendo pulsos. Al recuperarse, el foco recibe el brillo y color
+vigentes. La consola identifica qué entidad tuvo el fallo y cuándo se recuperó.
 La cadencia efectiva depende de la lámpara y de ZHA. En `combo`, el pico
 de brillo es inmediato y el color puede fundirse hasta 200 ms entre pulsos.
 Con `combo_offbeat_flashes: false`, el reloj marca los destellos mientras
@@ -36,6 +38,35 @@ admite una sola sesión de salida. El perfil JBL Charge 6 anticipa los pulsos
 brillo en Home Assistant. [Mediciones de los dos focos](docs/mediciones-destellos-zha.md)
 Los focos conservan el último color al salir. Para utilizar el
 Bridge con focos que sigan emparejados allí, selecciona `output.backend: hue`.
+
+## Motor y catálogo en la Raspberry Pi
+
+Al abrir `sincronizar.bat`, el lanzador intenta iniciar el motor en la Pi por SSH.
+Si la conexión falla o el motor remoto no arranca, el mismo lanzador inicia el
+motor en Windows automáticamente. En ese modo estima el pulso a partir del
+audio del JBL y controla los mismos focos, sin consultar el catálogo de la Pi.
+La consola indica qué equipo está ejecutando el motor.
+Windows envía el audio mono del JBL y la posición del reproductor por esa
+conexión. La Pi analiza el audio, calcula ambos canales y devuelve los
+colores a Windows, que los entrega a Home Assistant. Las credenciales y
+el coordinador SONOFF siguen en el equipo donde está Home Assistant.
+Ctrl+C cierra la sesión y el proceso remoto.
+
+Al cambiar de canción, la Pi busca esa edición por artista, título, álbum y duración en
+`~/.local/share/hue-sync/beats/catalogo.sqlite3`, recupera los mapas anteriores
+en JSON y consulta a los proveedores cuando necesita datos nuevos. El BPM orienta el detector
+de tempo. Si la edición tiene marcas de pulso, el motor las contrasta con los
+ataques del audio antes de usarlas para los destellos.
+
+El alias SSH predeterminado es `bodas`. Para usar otra Pi, configura
+`HUE_SYNC_PI_HOST` con su alias. La conexión requiere una clave SSH autorizada
+y una clave del servidor ya verificada. La Pi necesita Python 3.11 o superior
+con `numpy`, `PyYAML` y `requests`. Para instalar o actualizar el motor desde
+este repositorio, ejecuta `python deploy/install_pi_catalog.py --engine`.
+
+Puedes probar la selección del motor, la captura, el análisis
+y el render con `sincronizar.bat --dry-run --duration 20`. Las letras y ajustes
+de Lyrica se guardan en su propia biblioteca de la Pi.
 
 ## Estado
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import math
 import statistics
@@ -12,8 +11,9 @@ from bisect import bisect_left, bisect_right
 from collections import deque
 from dataclasses import dataclass
 
-from .beat_catalog import BeatCatalog, BeatData
-from .media import Playback, Track, read_playback
+from .beat_catalog import BeatData
+from .media import Playback, Track, poll_playback
+from .pi_catalog import resolve_on_pi
 
 log = logging.getLogger(__name__)
 
@@ -182,7 +182,8 @@ class MapFollower:
 class LiveBeatMaps:
     """El render solo lee instantáneas. WinRT y HTTP tienen hilos independientes."""
 
-    def __init__(self):
+    def __init__(self, *, resolver=resolve_on_pi, read_media=True):
+        self.resolve = resolver
         self.transport: tuple[int, Playback | None] = (0, None)
         self.result: tuple[Track | None, BeatData] = (None, BeatData())
         self.status = "LOCAL"
@@ -190,9 +191,12 @@ class LiveBeatMaps:
         self.stop_event = threading.Event()
         self.follower = MapFollower()
         self.threads = [
-            threading.Thread(target=self._media_thread, daemon=True, name="hue-media"),
             threading.Thread(target=self._catalog_thread, daemon=True, name="hue-catalog"),
         ]
+
+        if read_media:
+            self.threads.append(threading.Thread(target=poll_playback,
+                                args=(self.stop_event, self.publish), daemon=True, name="hue-media"))
 
     def start(self):
         for thread in self.threads:
@@ -217,60 +221,28 @@ class LiveBeatMaps:
             )
         self.transport = gen + int(changed), playback
 
-    def _media_thread(self):
-        try:
-            from winsdk.windows.media.control import (
-                GlobalSystemMediaTransportControlsSessionManager,
-            )
-        except ImportError:
-            log.warning("Sin lector multimedia de Windows. Se mantiene el audio local.")
-            return
-
-        async def poll():
-            manager = None
-            while not self.stop_event.is_set():
-                try:
-                    if manager is None:
-                        manager = (
-                            await GlobalSystemMediaTransportControlsSessionManager.request_async()
-                        )
-                    self.publish(await read_playback(manager))
-                except Exception:
-                    # La sesión puede desaparecer mientras WinRT entrega los metadatos.
-                    self.publish(None)
-                    manager = None
-                    log.debug("Sesión multimedia no disponible", exc_info=True)
-                    await asyncio.sleep(0.75)
-                await asyncio.sleep(0.20)
-
-        asyncio.run(poll())
-
     def _catalog_thread(self):
-        catalog = BeatCatalog()
         cache = {}
-        try:
-            while not self.stop_event.wait(0.20):
-                _, playing = self.transport
-                if not playing or time.perf_counter() - playing.observed > 1:
-                    continue
-                track = playing.track
-                entry = cache.get(track)
-                if entry and entry[0] > time.monotonic():
-                    self.result = track, entry[1]
-                    continue
-                try:
-                    data = catalog.resolve(track)
-                    ttl = 3600 if not data.beats else 86400
-                except Exception:
-                    log.debug("El catálogo no respondió", exc_info=True)
-                    data, ttl = BeatData(), 30
-                cache[track] = time.monotonic() + ttl, data
-                if len(cache) > 128:
-                    del cache[next(iter(cache))]
-                self.result = track, data
-                self.stop_event.wait(1.05)  # límite de consultas de MusicBrainz
-        finally:
-            catalog.http.close()
+        while not self.stop_event.wait(0.20):
+            _, playing = self.transport
+            if not playing or time.perf_counter() - playing.observed > 1:
+                continue
+            track = playing.track
+            entry = cache.get(track)
+            if entry and entry[0] > time.monotonic():
+                self.result = track, entry[1]
+                continue
+            try:
+                data = self.resolve(track)
+                ttl = 3600 if not data.beats else 86400
+            except Exception as exc:
+                log.warning("Catálogo de la Raspberry inaccesible: %s", exc)
+                data, ttl = BeatData(), 30
+            cache[track] = time.monotonic() + ttl, data
+            if len(cache) > 128:
+                del cache[next(iter(cache))]
+            self.result = track, data
+            self.stop_event.wait(1.05)  # límite de consultas de MusicBrainz
 
     def select(self, engine, state, now, target):
         gen, playback = self.transport

@@ -175,9 +175,9 @@ def main() -> int:
         return run_identify(cfg, args.seconds, args.rounds, args.area)
 
     if args.command == "sync":
-        from huebpm.cli.sync import run_sync
+        from huebpm.pi_relay import run_pi_sync
 
-        return run_sync(cfg, args.duration, args.mode, args.area, args.dry_run, beat_maps=not args.local_only)
+        return run_pi_sync(cfg, args.duration, args.mode, args.area, args.dry_run, beat_maps=not args.local_only)
 
     if args.command == "record":
         from huebpm.cli.record import run_record
