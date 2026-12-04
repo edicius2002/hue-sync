@@ -21,8 +21,10 @@ ZHA mantiene el control del puerto USB en WSL.
 2. Ejecuta `sincronizar.bat`. La aplicación comprueba que ambas luces estén
    disponibles y admitan color antes de enviar el primer efecto.
 
-El render evalúa ambos canales a 50 Hz. Cuando coinciden el brillo y la orden
-de color, pide el cambio para ambas luces en una sola llamada a Home Assistant.
+El render evalúa ambos canales a 50 Hz. Cada foco tiene una conexión a Home
+Assistant y admite una petición en curso. Si un foco tarda en responder, el
+otro sigue recibiendo pulsos. Al recuperarse, el foco recibe el brillo y color
+vigentes. La consola identifica qué entidad tuvo el fallo y cuándo se recuperó.
 La cadencia efectiva depende de la lámpara y de ZHA. En `combo`, el pico
 de brillo es inmediato y el color puede fundirse hasta 200 ms entre pulsos.
 Con `combo_offbeat_flashes: false`, el reloj marca los destellos mientras

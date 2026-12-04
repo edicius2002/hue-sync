@@ -9,6 +9,7 @@ import sys
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from getpass import getpass
 from hashlib import sha256
 from pathlib import Path
@@ -74,28 +75,111 @@ LIGHTS_TEMPLATE = """
 """
 
 
+@dataclass
+class _Frame:
+    # Varios focos pueden fallar en el mismo frame. El render lo cuenta una vez.
+    failed: bool = False
+
+
+class _LightOutput:
+    def __init__(self, entity: str):
+        self.entity = entity
+        self.http = requests.Session()
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"zha-{entity}")
+        self.pending: Future[float] | None = None
+        self.frame = _Frame()
+        self.next_send = self.send_duration = self.color_send_duration = self.retry_delay = 0.0
+        self.pending_color = False
+        self.level: int | None = None
+        self.color: tuple[int, ...] | None = None
+        self.color_updated = 0.0
+
+    def send(self, request, rgb, now, interval, next_beat_in, rhythmic, transition, frame):
+        if self.pending is not None or now < self.next_send:
+            return False
+        if (next_beat_in is not None and next_beat_in < max(interval, self.send_duration)
+                and self.level != 255):
+            return False
+
+        rgb = tuple(round(255 * max(0.0, min(1.0, v))) for v in rgb)
+        level = max(rgb)
+        color = tuple(round(v * 255 / level) for v in rgb) if level else None
+        room_for_color = next_beat_in is None or next_beat_in >= self.color_send_duration + interval
+        color_due = (not rhythmic or not self.level or
+                     (now - self.color_updated >= 0.2 and room_for_color and level < 255))
+        update_color = color is not None and color != self.color and color_due
+        if self.level == level and not update_color:
+            return False
+        falling = self.level is not None and level < self.level
+        if rhythmic and 0 < level < 255 and (update_color or falling) and transition == 0:
+            window = 0.2 if update_color else 0.1
+            if next_beat_in is not None:
+                window = min(window, next_beat_in)
+            transition = math.floor(max(0.0, window) * 10) / 10
+
+        payload = {"entity_id": self.entity, "transition": transition}
+        action = "turn_on" if level else "turn_off"
+        if level:
+            payload["brightness"] = level
+        if update_color:
+            payload["rgb_color"] = list(color)
+            self.color, self.color_updated = color, now
+        elif not level:
+            self.color = None
+        self.level = level
+        self.next_send = now + interval
+        self.frame = frame
+        self.pending_color = update_color
+        self.pending = self.worker.submit(self._write, request, action, payload)
+        return True
+
+    def _write(self, request, action, payload):
+        started = time.perf_counter()
+        request(f"services/light/{action}", payload, http=self.http)
+        return time.perf_counter() - started
+
+    def reap(self) -> bool:
+        """Devuelve True para el primer fallo temporal de este frame."""
+        if self.pending is None or not self.pending.done():
+            return False
+        finished, self.pending = self.pending, None
+        try:
+            self.send_duration = finished.result()
+        except ZhaNoDisponible as exc:
+            if not self.retry_delay:
+                print(f"Salida ZHA interrumpida para {self.entity}: {exc}. Reintentando con el estado actual.")
+            self.retry_delay = min(2.0, max(.25, 2 * self.retry_delay))
+            self.next_send = time.monotonic() + self.retry_delay
+            self.level = self.color = None
+            self.send_duration = self.color_send_duration = 0.0
+            already_failed = self.frame.failed
+            self.frame.failed = True
+            return not already_failed
+        if self.retry_delay:
+            print(f"Salida ZHA recuperada para {self.entity}.")
+            self.retry_delay = 0.0
+        if self.pending_color:
+            self.color_send_duration = self.send_duration
+        return False
+
+    def close(self):
+        self.worker.shutdown(wait=True)
+        self.http.close()
+
+
 class ZhaSession:
     def __init__(self, config: OutputConfig):
         self.config = config
         self.entities: list[str] = []
         self._claims = ExitStack()
         self.http = requests.Session()
-        self.next_send = 0.0
-        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="zha")
-        self.pending: Future[float] | None = None
-        self.send_duration = 0.0
-        self.color_send_duration = 0.0
-        self.pending_color = False
+        self.outputs: dict[str, _LightOutput] = {}
         self.failed_frames = 0
-        self.retry_delay = 0.0
-        self.levels: dict[str, int] = {}
-        self.colors: dict[str, tuple[int, ...]] = {}
-        self.color_updated: dict[str, float] = {}
         self.token = os.environ.get("HA_TOKEN")
 
-    def _request(self, path: str, data: dict):
+    def _request(self, path: str, data: dict, *, http: requests.Session | None = None):
         try:
-            result = self.http.post(
+            result = (http if http is not None else self.http).post(
                 f"{self.config.url.rstrip('/')}/api/{path}", json=data,
                 headers={"Authorization": f"Bearer {self.token}"}, timeout=(2, 4),
                 allow_redirects=False,
@@ -184,104 +268,29 @@ class ZhaSession:
              transition: float = 0.0, rhythmic_channels: tuple[int, ...] = ()) -> bool | None:
         self.keepalive()
         now = time.monotonic()
-        if self.pending is not None or now < self.next_send:
-            return None
         interval = 1 / self.config.max_fps
-        # Dejar libre la radio para el pico que ya predijo el reloj.
-        # Si el foco todavía está en el pico anterior, debe poder bajar.
-        if (next_beat_in is not None and next_beat_in < max(interval, self.send_duration)
-                and 255 not in self.levels.values()):
-            return None
-        changes = {}
-        between_peaks = True
-        falling = True
-        has_color = False
-        room_for_color = (next_beat_in is None
-                          or next_beat_in >= self.color_send_duration + interval)
+        frame = _Frame()
+        sent = False
         for channel, entity in enumerate(self.entities):
-            rgb = tuple(round(255 * max(0.0, min(1.0, v))) for v in channels[channel])
-            level = max(rgb)
-            color = tuple(round(v * 255 / level) for v in rgb) if level else None
-            # Un cambio de brillo usa una orden Zigbee. Añadir cromaticidad
-            # cuesta otra. Entre pulsos el foco interpola hacia el nuevo color.
-            previous = self.levels.get(entity)
-            color_due = (
-                channel not in rhythmic_channels or not previous
-                or (now - self.color_updated[entity] >= 0.2 and room_for_color
-                    and level < 255)
-            )
-            update_color = color is not None and color != self.colors.get(entity) and color_due
-            if previous == level and not update_color:
-                continue
-            changes[entity] = (level, color if update_color else None)
-            between_peaks &= channel in rhythmic_channels and 0 < level < 255
-            falling &= previous is not None and level < previous
-            self.levels[entity] = level
-            if update_color:
-                has_color = True
-                self.colors[entity] = color
-                self.color_updated[entity] = now
-            elif not level:
-                self.colors.pop(entity, None)
-        if not changes:
-            return None
-        if between_peaks and (has_color or falling) and transition == 0:
-            # El foco interpola el descenso incluso si solo cambia el brillo.
-            # Zigbee admite décimas enteras. Reservar el próximo golpe completo.
-            window = 0.2 if has_color else 0.1
-            if next_beat_in is not None:
-                window = min(window, next_beat_in)
-            transition = math.floor(max(0.0, window) * 10) / 10
-        self.next_send = now + interval
-        self.pending_color = has_color
-        self.pending = self.worker.submit(self._write_frame, changes, transition)
-        return True
-
-    def _write_frame(self, changes: dict, transition: float) -> float:
-        started = time.perf_counter()
-        # HA admite varios destinos en una orden. Los canales con el mismo
-        # efecto pueden empezar juntos sin esperar la respuesta del primero.
-        targets = {}
-        for entity, command in changes.items():
-            targets.setdefault(command, []).append(entity)
-        for (brightness, color), entities in targets.items():
-            payload = {"entity_id": entities if len(entities) > 1 else entities[0],
-                       "transition": transition}
-            if brightness:
-                payload["brightness"] = brightness
-            if color is not None:
-                payload["rgb_color"] = list(color)
-            action = "turn_on" if brightness else "turn_off"
-            self._request(f"services/light/{action}", payload)
-        return time.perf_counter() - started
+            if entity not in self.outputs:
+                self.outputs[entity] = _LightOutput(entity)
+            output = self.outputs[entity]
+            if output.send(self._request, channels[channel], now, interval, next_beat_in,
+                           channel in rhythmic_channels, transition, frame):
+                sent = True
+        return True if sent else None
 
     def keepalive(self) -> None:
-        if self.pending is not None and self.pending.done():
-            finished, self.pending = self.pending, None
-            try:
-                self.send_duration = finished.result()
-            except ZhaNoDisponible as exc:
+        for output in self.outputs.values():
+            if output.reap():
                 self.failed_frames += 1
-                if not self.retry_delay:
-                    print(f"Salida ZHA interrumpida: {exc}. Reintentando con el estado actual.")
-                self.retry_delay = min(2.0, max(.25, 2 * self.retry_delay))
-                self.next_send = time.monotonic() + self.retry_delay
-                # HA puede haber aplicado una parte de la orden antes del timeout.
-                self.levels.clear()
-                self.colors.clear()
-                self.color_updated.clear()
-                self.color_send_duration = self.send_duration = 0.0
-                return
-            if self.retry_delay:
-                print("Salida ZHA recuperada.")
-                self.retry_delay = 0.0
-            if self.pending_color:
-                self.color_send_duration = self.send_duration
 
     def stop(self) -> None:
         try:
-            self.worker.shutdown(wait=True)
+            for output in self.outputs.values():
+                output.close()
             self.keepalive()
         finally:
+            self.outputs.clear()
             self._claims.close()
             self.http.close()
