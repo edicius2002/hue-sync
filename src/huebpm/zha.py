@@ -19,6 +19,7 @@ import requests
 
 from .config import OutputConfig
 from .effects.base import Channels
+from .sonoff import reattach_coordinator
 
 
 class ZhaError(RuntimeError):
@@ -31,6 +32,13 @@ class TokenRechazado(ZhaError):
 
 class ZhaNoDisponible(ZhaError):
     """Fallo temporal de transporte al que puede sobrevivir el render."""
+
+
+class _CoordinadorEnArranque(ZhaNoDisponible):
+    def __init__(self, light):
+        self.entry_id = light.get("entry_id")
+        super().__init__(f"{light['entity']} está registrado. ZHA está reintentando el arranque. "
+                         "Comprueba la conexión del coordinador en Home Assistant.")
 
 
 @contextmanager
@@ -65,11 +73,18 @@ def _windows_vault():
 # identifica el mismo foco físico en Hue y en ZHA, incluso si cambia de nombre.
 LIGHTS_TEMPLATE = """
 {% set result = namespace(lights=[]) %}
-{% for e in integration_entities('zha') | select('match', '^light[.]') | sort %}
+{% set active = integration_entities('zha') | select('match', '^light[.]') | list %}
+{% set restored = states.light | selectattr('attributes.restored', 'defined')
+                               | map(attribute='entity_id') | list %}
+{% for e in (active + restored) | unique | sort %}
+  {% set entry = config_entry_id(e) %}
+  {% if e in active or (entry and config_entry_attr(entry, 'domain') == 'zha') %}
   {% set ids = device_attr(e, 'identifiers') or [] %}
   {% set ieee = ids | selectattr('0', 'eq', 'zha') | map(attribute='1') | first %}
   {% set result.lights = result.lights + [dict(entity=e, ieee=ieee | default(''),
-       state=states(e), modes=state_attr(e, 'supported_color_modes') or [])] %}
+       state=states(e), modes=state_attr(e, 'supported_color_modes') or [],
+       entry_id=entry, entry_state=config_entry_attr(entry, 'state') if entry else none)] %}
+  {% endif %}
 {% endfor %}
 {{ result.lights | to_json }}
 """
@@ -241,6 +256,33 @@ class ZhaSession:
     def start(self) -> None:
         if not self.config.lights:
             raise ZhaError("Elige tus focos en output.lights. Lista los disponibles con run.py zha-lights.")
+        attempted_usb = False
+        for delay in (2, 5, 10, None):
+            try:
+                entities = self._resolve_entities()
+                break
+            except ZhaNoDisponible as exc:
+                if delay is None:
+                    raise
+                if isinstance(exc, _CoordinadorEnArranque) and not attempted_usb:
+                    attempted_usb = True
+                    if reattach_coordinator(self.config.url, exc.entry_id):
+                        print("Coordinador conectado a WSL. Reintentando el arranque de ZHA.")
+                        try:
+                            self._request(f"config/config_entries/entry/{exc.entry_id}/reload", {})
+                        except TokenRechazado:
+                            raise
+                        except ZhaError as reload_error:
+                            print(f"Esperando el reintento de Home Assistant: {reload_error}")
+                print(f"{exc} Nuevo intento en {delay} s.")
+                time.sleep(delay)
+        with ExitStack() as claims:
+            for entity in entities:
+                claims.enter_context(_claim_light(self.config.url, entity))
+            self._claims.enter_context(claims.pop_all())
+        self.entities = entities
+
+    def _resolve_entities(self) -> list[str]:
         available = self.lights()
         entities = []
         for target in self.config.lights:
@@ -254,7 +296,9 @@ class ZhaSession:
             light = matches[0]
             entity = light["entity"]
             if light["state"] not in ("on", "off"):
-                raise ZhaError(f"{entity} no está disponible ({light['state']}).")
+                if light.get("entry_state") == "setup_retry":
+                    raise _CoordinadorEnArranque(light)
+                raise ZhaNoDisponible(f"{entity} no está disponible ({light['state']}).")
             if not {"hs", "xy", "rgb", "rgbw", "rgbww"}.intersection(light["modes"]):
                 raise ZhaError(f"{entity} no admite efectos de color RGB.")
             guarded = self.config.guarded_lights.get(light["ieee"])
@@ -270,11 +314,7 @@ class ZhaSession:
             if entity in entities:
                 raise ZhaError(f"{entity} está seleccionado en dos canales.")
             entities.append(entity)
-        with ExitStack() as claims:
-            for entity in entities:
-                claims.enter_context(_claim_light(self.config.url, entity))
-            self._claims.enter_context(claims.pop_all())
-        self.entities = entities
+        return entities
 
     def send(self, channels: Channels, *, next_beat_in: float | None = None,
              transition: float = 0.0, rhythmic_channels: tuple[int, ...] = ()) -> bool | None:

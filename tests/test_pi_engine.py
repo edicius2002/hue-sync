@@ -1,16 +1,19 @@
 import base64
 import io
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
 from huebpm import pi_relay
+from huebpm.audio.capture import DeviceInfo
 from huebpm.audio.ringbuffer import RingBuffer
 from huebpm.config import Config
 from huebpm.media import Playback, Track
 from huebpm.pi_engine import FrameOutput, read_message, write_message
 from huebpm.pi_relay import AudioGap, AudioRelay, PlaybackRelay
+from huebpm.zha import ZhaSession
 
 
 def test_frame_carries_pcm_playback_and_real_delivery_result(monkeypatch):
@@ -94,3 +97,48 @@ def test_audio_device_error_is_reported_without_starting_another_engine(monkeypa
     monkeypatch.setattr(pi_relay, "resolve_device", missing_device)
     monkeypatch.setattr(pi_relay, "run_sync", lambda *args, **kwargs: pytest.fail("otro motor"))
     assert pi_relay.run_pi_sync(Config(), None, None, None, True) == 1
+
+
+def test_unavailable_zha_is_reported_before_ssh(monkeypatch, capsys):
+    wait = Mock()
+    monkeypatch.setattr("huebpm.zha.time.sleep", wait)
+    cfg = Config()
+    cfg.output.backend = "zha"
+    cfg.output.lights = ("light.moon_radio",)
+    monkeypatch.setattr(pi_relay, "resolve_device", lambda *args: SimpleNamespace(name="JBL"))
+    monkeypatch.setattr(pi_relay, "LoopbackCapture", lambda *args: None)
+    monkeypatch.setattr(pi_relay, "_connect_engine", lambda *args: pytest.fail("SSH prematuro"))
+    monkeypatch.setattr(ZhaSession, "lights", lambda self: [{
+        "entity": "light.moon_radio", "ieee": "00:17:88:01:0e:c7:2c:44",
+        "state": "unavailable", "modes": ["xy"], "entry_state": "setup_retry",
+    }])
+    assert pi_relay.run_pi_sync(cfg, None, None, None, False) == 1
+    output = capsys.readouterr().out
+    assert "light.moon_radio" in output and "coordinador" in output
+    assert "SSH" not in output
+    assert wait.call_count == 3
+
+
+@pytest.mark.parametrize(("status", "expected"), [(0, 0), (1, 7), (130, 130), (255, 7)])
+def test_remote_exit_after_first_frame(monkeypatch, status, expected):
+    device = DeviceInfo(0, "JBL", 48000, 2)
+    capture = Mock(buffer=RingBuffer(48000))
+    session = Mock(failed_frames=0)
+    session.send.return_value = True
+    proc = Mock(stdout=io.BytesIO(b'{"colors":{"0":[0,0,0]},"options":{}}\n'), stdin=io.BytesIO())
+    proc.wait.return_value = status
+    monkeypatch.setattr(pi_relay, "resolve_device", lambda *args: device)
+    monkeypatch.setattr(pi_relay, "LoopbackCapture", lambda *args: capture)
+    monkeypatch.setattr(pi_relay, "open_output", lambda *args: (session, 1))
+    monkeypatch.setattr(pi_relay, "_connect_engine", lambda *args: (proc, "pi"))
+
+    def local(cfg, duration, mode, area, dry_run, beat_maps):
+        capture.stop.assert_called_once()
+        session.stop.assert_called_once()
+        assert 0 < duration <= 8
+        return 7
+
+    fallback = Mock(side_effect=local)
+    monkeypatch.setattr(pi_relay, "run_sync", fallback)
+    assert pi_relay.run_pi_sync(Config(), 8, None, None, False, beat_maps=False) == expected
+    assert fallback.call_count == (expected == 7)

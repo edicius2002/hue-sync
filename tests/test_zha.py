@@ -271,11 +271,34 @@ def test_ruta_por_ieee_color_brillo_y_limite(monkeypatch):
     [light("light.sun1", SUN), light("light.sun2", SUN)],
 ])
 def test_no_envia_a_otros_dispositivos_si_falta_un_canal(extra, monkeypatch):
+    monkeypatch.setattr("huebpm.zha.time.sleep", lambda delay: None)
     session = ZhaSession(OutputConfig(lights=(MOON, SUN)))
     monkeypatch.setattr(session, "lights", lambda: [light("light.moon", MOON), *extra])
     with pytest.raises(ZhaError):
         session.start()
     assert not session.entities
+
+
+def test_recupera_coordinador_una_vez_y_conserva_la_salida_protegida(monkeypatch, tmp_path):
+    session = ZhaSession(OutputConfig(lights=(MOON,), guarded_lights={MOON: "light.moon"}))
+    ready = light("light.moon_radio", MOON)
+    retry = dict(ready, state="unavailable", entry_state="setup_retry", entry_id="entrada")
+    monkeypatch.setattr(session, "lights", Mock(side_effect=[[retry], [retry], [ready]]))
+    monkeypatch.setattr("huebpm.zha.time.sleep", lambda delay: None)
+    monkeypatch.setattr("huebpm.zha.gettempdir", lambda: str(tmp_path))
+    attach = Mock(return_value=True)
+    monkeypatch.setattr("huebpm.zha.reattach_coordinator", attach)
+    request = Mock(return_value=Mock(text="true"))
+    monkeypatch.setattr(session, "_request", request)
+    try:
+        session.start()
+        assert session.entities == ["light.moon"]
+        attach.assert_called_once_with(session.config.url, "entrada")
+        assert [c.args[0] for c in request.call_args_list] == [
+            "config/config_entries/entry/entrada/reload", "template",
+        ]
+    finally:
+        session.stop()
 
 
 def test_sync_zha_sin_credenciales_hue(monkeypatch):
