@@ -193,7 +193,8 @@ class ZhaSession:
                 and 255 not in self.levels.values()):
             return None
         changes = {}
-        color_fade = True
+        between_peaks = True
+        falling = True
         has_color = False
         room_for_color = (next_beat_in is None
                           or next_beat_in >= self.color_send_duration + interval)
@@ -213,7 +214,8 @@ class ZhaSession:
             if previous == level and not update_color:
                 continue
             changes[entity] = (level, color if update_color else None)
-            color_fade &= channel in rhythmic_channels and 0 < level < 255
+            between_peaks &= channel in rhythmic_channels and 0 < level < 255
+            falling &= previous is not None and level < previous
             self.levels[entity] = level
             if update_color:
                 has_color = True
@@ -223,10 +225,12 @@ class ZhaSession:
                 self.colors.pop(entity, None)
         if not changes:
             return None
-        if color_fade and has_color and transition == 0:
-            # Zigbee expresa las transiciones en décimas de segundo. El
-            # fundido termina antes del próximo pulso y el pico es inmediato.
-            window = 0.2 if next_beat_in is None else min(0.2, next_beat_in)
+        if between_peaks and (has_color or falling) and transition == 0:
+            # El foco interpola el descenso incluso si solo cambia el brillo.
+            # Zigbee admite décimas enteras. Reservar el próximo golpe completo.
+            window = 0.2 if has_color else 0.1
+            if next_beat_in is not None:
+                window = min(window, next_beat_in)
             transition = math.floor(max(0.0, window) * 10) / 10
         self.next_send = now + interval
         self.pending_color = has_color

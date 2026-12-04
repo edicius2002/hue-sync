@@ -123,6 +123,31 @@ def test_golpe_usa_solo_nivel_y_actualiza_el_color_entre_golpes(monkeypatch):
     assert payloads[1]["transition"] == payloads[3]["transition"] == 0
 
 
+def test_descenso_de_brillo_sin_cambio_de_color_entre_pulsos(monkeypatch):
+    from huebpm import zha
+
+    session = ZhaSession(OutputConfig(max_fps=50))
+    session.entities = ["light.moon", "light.third_reality"]
+    request = Mock()
+    monkeypatch.setattr(session, "_request", request)
+    # Niveles observados en HA. El último descenso deja menos de una décima.
+    frames = [(0, 255, None), (.15, 79, .396), (.32, 41, .226),
+              (.46, 26, .086), (.546, 255, None)]
+    try:
+        for now, level, remaining in frames:
+            monkeypatch.setattr(zha.time, "monotonic", lambda t=now: t)
+            rgb = (level / 255, 0, 0)
+            assert session.send({0: rgb, 1: rgb}, next_beat_in=remaining, rhythmic_channels=(0, 1))
+            session.pending.result(timeout=2)
+    finally:
+        session.stop()
+    commands = [call.args[1] for call in request.call_args_list]
+    assert [cmd["brightness"] for cmd in commands] == [255, 79, 41, 26, 255]
+    assert [cmd["transition"] for cmd in commands] == [0, .1, .1, 0, 0]
+    assert all(cmd["entity_id"] == session.entities for cmd in commands)
+    assert all("rgb_color" not in cmd for cmd in commands[1:])
+
+
 def test_color_se_renueva_entre_beats_sin_alargar_el_siguiente_pico(monkeypatch):
     from huebpm import zha
 
