@@ -256,6 +256,8 @@ output:
   lights:
     - "00:17:88:01:0e:c7:2c:44"   # canal 0, moon
     - "light.third_reality_inc_3rpl01084z"   # canal 1, Third Reality
+  guarded_lights:
+    "00:17:88:01:0e:c7:2c:44": light.moon
   max_fps: 50   # Hasta un envío por frame; ZHA procesa una sola petición a la vez.
 
 render:

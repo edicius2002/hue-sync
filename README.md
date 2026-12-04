@@ -8,7 +8,11 @@ Entertainment y focos emparejados al SONOFF mediante Home Assistant y ZHA.
 
 `config.yaml` selecciona `output.backend: zha`. El canal 0 controla `moon`
 por su dirección Zigbee. El canal 1 controla `light.third_reality_inc_3rpl01084z`.
-Ambos siguen el mismo pulso en modo `combo`.
+Ambos siguen el mismo pulso en modo `combo`. Para moon, `output.guarded_lights`
+envía los efectos a `light.moon`, una luz de plantilla de Home Assistant que
+comprueba la presencia del R3 antes de cada encendido o cambio de color/brillo.
+La entidad ZHA física es `light.moon_radio`. La definición de la plantilla está en
+[deploy/moon_presencia.yaml](deploy/moon_presencia.yaml).
 ZHA mantiene el control del puerto USB en WSL.
 
 1. Ejecuta `.\.venv\Scripts\python.exe run.py zha-lights` para ver las luces
