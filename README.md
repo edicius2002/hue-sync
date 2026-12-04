@@ -25,6 +25,19 @@ ZHA mantiene el control del puerto USB en WSL.
 2. Ejecuta `sincronizar.bat`. La aplicación comprueba que ambas luces estén
    disponibles y admitan color antes de enviar el primer efecto.
 
+Si Home Assistant tarda en responder o ZHA está arrancando, el lanzador vuelve
+a consultar las luces tras 2, 5 y 10 segundos. Abre SSH cuando están listas
+todas las salidas configuradas, incluida la plantilla protegida de Moon.
+Si los intentos se agotan, muestra la causa y termina.
+
+En Windows, la reconexión del coordinador a WSL es opcional. Se configura por
+equipo en `%LOCALAPPDATA%\Hue BPM Sync\coordinador.json`. El archivo contiene
+`url` (la URL local de Home Assistant), `entry_id` (el ID de la entrada ZHA) e
+`instance_id` (el `InstanceId` exacto del SONOFF mostrado por `usbipd state`).
+Cuando esa entrada está en `setup_retry`, el lanzador puede conectar una vez
+el dispositivo registrado si sigue compartido y libre. Después solicita a
+Home Assistant que recargue esa entrada y vuelve a validar ambas luces.
+
 El render evalúa ambos canales a 50 Hz. Cada foco tiene una conexión a Home
 Assistant y admite una petición en curso. Si un foco tarda en responder, el
 otro sigue recibiendo pulsos. Al recuperarse, el foco recibe el brillo y color
@@ -42,7 +55,7 @@ Bridge con focos que sigan emparejados allí, selecciona `output.backend: hue`.
 ## Motor y catálogo en la Raspberry Pi
 
 Al abrir `sincronizar.bat`, el lanzador intenta iniciar el motor en la Pi por SSH.
-Si la conexión falla o el motor remoto no arranca, el mismo lanzador inicia el
+Si la conexión falla, el motor remoto no arranca o termina con error, el lanzador inicia el
 motor en Windows automáticamente. En ese modo estima el pulso a partir del
 audio del JBL y controla los mismos focos, sin consultar el catálogo de la Pi.
 La consola indica qué equipo está ejecutando el motor.

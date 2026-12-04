@@ -1,7 +1,7 @@
 @echo off
 setlocal
-echo Primero se intenta iniciar el motor en la Raspberry Pi por SSH.
-echo Si falla el enlace o el motor remoto no arranca, el motor se inicia en Windows sin pedirte nada.
+echo Se comprueban los perifericos de Windows antes de conectar con la Raspberry Pi.
+echo Si falla SSH o el motor remoto no arranca, se usa el motor de Windows con los mismos perifericos.
 "%~dp0.venv\Scripts\python.exe" "%~dp0run.py" sync %*
 set "resultado=%errorlevel%"
 if not "%resultado%"=="0" pause

@@ -140,11 +140,11 @@ def _session(cfg, duration, mode, area_id, dry_run, beat_maps):
         cfg.render.compensation_for(device.name)
         capture = LoopbackCapture(device, cfg.audio.blocksize, cfg.audio.buffer_seconds)
         with ExitStack() as resources:
-            print(f"Conectando por SSH a {host}...", flush=True)
-            proc, engine_host = _connect_engine(resources, command)
             session, channels = open_output(cfg, area_id, dry_run)
             if session:
                 resources.callback(session.stop)
+            print(f"Conectando por SSH a {host}...", flush=True)
+            proc, engine_host = _connect_engine(resources, command)
             media = PlaybackRelay()
             if beat_maps:
                 threading.Thread(
@@ -180,7 +180,9 @@ def _session(cfg, duration, mode, area_id, dry_run, beat_maps):
                         status = proc.wait(timeout=5)
                     except subprocess.TimeoutExpired as exc:
                         raise PiUnavailable("El motor dejó de responder por SSH.") from exc
-                    if status == 255 or audio is None:
+                    if status == 130:
+                        return status
+                    if status != 0 or audio is None:
                         raise PiUnavailable(f"SSH o el motor remoto terminó con código {status}.") from None
                     return status
                 except (OSError, ValueError) as exc:
@@ -217,7 +219,7 @@ def _session(cfg, duration, mode, area_id, dry_run, beat_maps):
                 return 0
         return run_sync(cfg, duration, mode, area_id, dry_run, beat_maps=False)
     except (EOFError, OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
-        print(f"No se pudo completar la sesión con {host}: {exc}")
+        print(f"No se pudo completar la sincronización: {exc}")
         return 1
 
 
